@@ -41,6 +41,8 @@ data class Stat(
     val ino: Long,
     val uid: Int,
     val gid: Int,
+    /** st_dev, paired with [ino] to distinguish identical inode numbers on different mounts. */
+    val dev: Long = 0L,
 )
 
 /**

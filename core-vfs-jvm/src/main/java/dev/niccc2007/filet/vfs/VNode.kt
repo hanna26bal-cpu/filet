@@ -33,6 +33,8 @@ data class VNode(
      * icon and never given a thumbnail. Never set on a folder, nor by any provider but archives.
      */
     val encrypted: Boolean = false,
+    /** Device identifier paired with [inode]; 0 when the provider cannot report it. */
+    val device: Long = 0L,
 ) {
     val name: String get() = path.name
 

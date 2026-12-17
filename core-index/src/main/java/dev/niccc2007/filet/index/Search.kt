@@ -144,7 +144,7 @@ interface SearchSource {
  *   coroutine; a listener that throws is ignored, because indexing is never worth failing a
  *   search for.
  */
-private data class WalkPending(val path: VPath, val ancestorInodes: Set<Long> = emptySet())
+private data class WalkPending(val path: VPath, val ancestorInodes: Set<Pair<Long, Long>> = emptySet())
 
 class WalkSearchSource(
     private val vfs: Vfs,
@@ -184,8 +184,10 @@ class WalkSearchSource(
             } catch (_: Exception) {
                 null
             }
-            val rootInode = rootStat?.inode ?: 0L
-            val rootAncestors = if (rootInode > 0L && root.scheme == "local") setOf(rootInode) else emptySet()
+            val rootIdentity = rootStat?.let {
+                if (root.scheme == "local" && it.device != 0L && it.inode > 0L) it.device to it.inode else null
+            }
+            val rootAncestors = rootIdentity?.let(::setOf) ?: emptySet()
             val queue = ArrayDeque(listOf(WalkPending(root, rootAncestors)))
             val seen = HashSet<String>()
             var folders = 0
@@ -214,12 +216,12 @@ class WalkSearchSource(
                     ensureActive()
                     if (child.hidden && !req.showHidden) continue
                     if (deep && child.isDir) {
-                        val inode = child.inode
-                        val cycle = dir.path.scheme == "local" && inode > 0L && inode in dir.ancestorInodes
+                        val identity = if (
+                            dir.path.scheme == "local" && child.device != 0L && child.inode > 0L
+                        ) child.device to child.inode else null
+                        val cycle = identity != null && identity in dir.ancestorInodes
                         if (!cycle) {
-                            val ancestors = if (dir.path.scheme == "local" && inode > 0L) {
-                                dir.ancestorInodes + inode
-                            } else dir.ancestorInodes
+                            val ancestors = identity?.let { dir.ancestorInodes + it } ?: dir.ancestorInodes
                             queue.addLast(WalkPending(child.path, ancestors))
                         }
                     }

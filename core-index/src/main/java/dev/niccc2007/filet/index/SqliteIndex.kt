@@ -1029,10 +1029,13 @@ class SqliteIndex(
                                 null
                             }
                             val dirMtime = dirStat?.mtime ?: 0L
-                            val dirInode = dirStat?.inode ?: 0L
-                            val currentAncestors = if (dir.scheme == "local" && dirInode > 0L) {
-                                pending.ancestorInodes + dirInode
-                            } else pending.ancestorInodes
+                            val dirIdentity = dirStat?.let { stat ->
+                                if (dir.scheme == "local" && stat.device != 0L && stat.inode > 0L) {
+                                    stat.device to stat.inode
+                                } else null
+                            }
+                            val currentAncestors = dirIdentity?.let { pending.ancestorInodes + it }
+                                ?: pending.ancestorInodes
                             val known = knownDirMtime(parentId)
                             val unchanged = dirUnchanged(known, dirMtime)
                             if (unchanged && volComplete > 0L && knownDirGen(parentId) == volComplete) {
@@ -1092,13 +1095,13 @@ class SqliteIndex(
                                         found = foundHere,
                                     )
                                     if (child.isDir) {
-                                        val childInode = child.inode
-                                        val isAncestorLink = dir.scheme == "local" &&
-                                            childInode > 0L && childInode in currentAncestors
+                                        val childIdentity = if (
+                                            dir.scheme == "local" && child.device != 0L && child.inode > 0L
+                                        ) child.device to child.inode else null
+                                        val isAncestorLink = childIdentity != null && childIdentity in currentAncestors
                                         if (!isAncestorLink) {
-                                            val childAncestors = if (dir.scheme == "local" && childInode > 0L) {
-                                                currentAncestors + childInode
-                                            } else currentAncestors
+                                            val childAncestors = childIdentity?.let { currentAncestors + it }
+                                                ?: currentAncestors
                                             queue.addLast(Pending(discovered++, id, child.path, childAncestors))
                                         }
                                     }

@@ -310,6 +310,7 @@ class LocalProvider(
             writable = perm.writable,
             hidden = name.startsWith("."),
             inode = st.ino,
+            device = st.dev,
         )
     }
 

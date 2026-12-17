@@ -24,7 +24,7 @@ data class Pending(
     val nodeId: Long,
     val path: VPath,
     /** Local-directory inode ancestry, used only to stop symlink cycles. */
-    val ancestorInodes: Set<Long> = emptySet(),
+    val ancestorInodes: Set<Pair<Long, Long>> = emptySet(),
 )
 
 /**

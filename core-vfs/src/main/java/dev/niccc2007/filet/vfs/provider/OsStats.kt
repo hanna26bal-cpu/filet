@@ -35,6 +35,7 @@ object OsStats : Stats {
                 ino = s.st_ino,
                 uid = s.st_uid,
                 gid = s.st_gid,
+                dev = s.st_dev,
             )
         } catch (t: Throwable) {
             if (t.javaClass.name != "android.system.ErrnoException") usable = false
