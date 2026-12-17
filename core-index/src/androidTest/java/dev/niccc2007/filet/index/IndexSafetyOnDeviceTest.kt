@@ -104,24 +104,33 @@ class IndexSafetyOnDeviceTest {
         }
     }
 
-    @Test fun failedExtractionIsRetriedOnNextCrawl() = runBlocking {
+    @Test fun failedExtractionPreservesOldFactsAndRetriesOnNextCrawl() = runBlocking {
         val ctx = context
         val root = File(ctx.cacheDir, "facts-retry-" + System.nanoTime()).apply { mkdirs() }
         val dbDir = File(ctx.cacheDir, "facts-retry-db-" + System.nanoTime())
-        val file = File(root, "sample.apk").apply { writeText("apk") }
+        val file = File(root, "sample.apk").apply { writeText("apk-old") }
         val extractor = MutableExtractor().apply {
-            failuresRemaining = 1
-            answer = mapOf("pkg" to listOf("dev.recovered.app"))
+            answer = mapOf("pkg" to listOf("dev.old.app"))
         }
         val vfs = Vfs(listOf(LocalProvider(listOf(root))))
         val index = SqliteIndex(ctx, vfs, extractors = listOf(extractor), dbDir = dbDir.absolutePath)
         try {
             index.crawl(listOf(vpath(root)), budgetMs = 20_000)
-            assertEquals(1, extractor.calls)
             val id = index.idFor(vpath(file))!!
+            assertEquals(listOf("dev.old.app"), index.innerOf(id, "pkg"))
 
+            extractor.answer = mapOf("pkg" to listOf("dev.recovered.app"))
+            extractor.failuresRemaining = 1
+            file.writeText("apk-new")
+            File(root, "directory-change.marker").writeText("changed")
+            root.setLastModified(root.lastModified() + 10_000)
             index.crawl(listOf(vpath(root)), budgetMs = 20_000)
             assertEquals(2, extractor.calls)
+            assertEquals("failed parsing must not erase the last known facts",
+                listOf("dev.old.app"), index.innerOf(id, "pkg"))
+
+            index.crawl(listOf(vpath(root)), budgetMs = 20_000)
+            assertEquals(3, extractor.calls)
             assertEquals(listOf("dev.recovered.app"), index.innerOf(id, "pkg"))
         } finally {
             index.close()

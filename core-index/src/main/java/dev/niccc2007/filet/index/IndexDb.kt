@@ -28,6 +28,7 @@ class IndexDb private constructor(val db: SQLiteDatabase, val hasFts: Boolean) {
 
         /** The meta key holding [epoch]. */
         private const val EPOCH = "index_epoch"
+        private const val LOCATION_MIGRATION = "location_migration_v1"
 
         /**
          * @param inDir where to keep the database, as a plain path, or null for the app's own
@@ -68,7 +69,7 @@ class IndexDb private constructor(val db: SQLiteDatabase, val hasFts: Boolean) {
          */
         private fun migrateLegacy(legacy: File, destination: File): Boolean {
             if (!legacy.isFile) return true
-            if (isHealthyIndexDb(destination)) return true
+            if (isHealthyIndexDb(destination, requireMigrationMarker = true)) return true
 
             val suffixes = listOf("", "-wal", "-shm")
             if (destination.exists() || suffixes.any { File(destination.absolutePath + it).exists() }) {
@@ -96,8 +97,17 @@ class IndexDb private constructor(val db: SQLiteDatabase, val hasFts: Boolean) {
                     source.copyTo(target, overwrite = false)
                     check(target.length() == source.length()) { "Incomplete database migration copy: $suffix" }
                 }
-                check(isHealthyIndexDb(destination)) {
-                    "Migrated database failed SQLite quick_check or index-schema validation"
+                val copied = SQLiteDatabase.openOrCreateDatabase(destination, null)
+                try {
+                    copied.execSQL(
+                        "INSERT OR REPLACE INTO meta(k, v) VALUES(?, ?)",
+                        arrayOf<Any>(LOCATION_MIGRATION, "1"),
+                    )
+                } finally {
+                    copied.close()
+                }
+                check(isHealthyIndexDb(destination, requireMigrationMarker = true)) {
+                    "Migrated database failed SQLite quick_check, schema, or migration-marker validation"
                 }
                 for (suffix in suffixes) runCatching { File(legacy.absolutePath + suffix).delete() }
                 return true
@@ -108,7 +118,7 @@ class IndexDb private constructor(val db: SQLiteDatabase, val hasFts: Boolean) {
             }
         }
 
-        private fun isHealthyIndexDb(file: File): Boolean {
+        private fun isHealthyIndexDb(file: File, requireMigrationMarker: Boolean = false): Boolean {
             if (!file.isFile || file.length() == 0L) return false
             return try {
                 val candidate = SQLiteDatabase.openOrCreateDatabase(file, null)
@@ -120,7 +130,11 @@ class IndexDb private constructor(val db: SQLiteDatabase, val hasFts: Boolean) {
                         "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'node' LIMIT 1",
                         null,
                     ).use { it.moveToFirst() }
-                    quickCheck && hasIndexTable
+                    val markerPresent = !requireMigrationMarker || candidate.rawQuery(
+                        "SELECT 1 FROM meta WHERE k = ? AND v = '1' LIMIT 1",
+                        arrayOf(LOCATION_MIGRATION),
+                    ).use { it.moveToFirst() }
+                    quickCheck && hasIndexTable && markerPresent
                 } finally {
                     candidate.close()
                 }
