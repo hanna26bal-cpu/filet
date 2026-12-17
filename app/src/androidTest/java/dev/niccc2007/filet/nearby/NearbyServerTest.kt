@@ -18,6 +18,7 @@ import org.junit.runner.RunWith
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.Socket
 import java.util.zip.ZipInputStream
 
 /**
@@ -98,6 +99,23 @@ class NearbyServerTest {
         val body = http.inputStream.use { it.readBytes().toString(Charsets.UTF_8) }
         http.disconnect()
         return JSONObject(body)
+    }
+
+    @Test fun excessive_request_headers_are_closed_before_authorisation() {
+        val socket = Socket("127.0.0.1", port)
+        socket.soTimeout = 5_000
+        try {
+            val request = buildString {
+                append("GET /api/list HTTP/1.1\\r\\n")
+                repeat(65) { append("X-Test-$it: value\\r\\n") }
+                append("\\r\\n")
+            }
+            socket.getOutputStream().use { it.write(request.toByteArray(Charsets.US_ASCII)); it.flush() }
+            val firstLine = socket.getInputStream().bufferedReader().readLine()
+            assertEquals("over-limit requests are closed without reaching handlers", null, firstLine)
+        } finally {
+            socket.close()
+        }
     }
 
     @Test fun a_paired_service_name_alone_cannot_bypass_the_pin() {

@@ -274,9 +274,14 @@ class NearbyHttpServer(
         val target = parts[1]
 
         val headers = HashMap<String, String>()
+        var headerBytes = requestLine.toByteArray(Charsets.UTF_8).size
+        var headerCount = 0
         while (true) {
-            val line = readLine(input) ?: break
+            val line = readLine(input) ?: return
             if (line.isEmpty()) break
+            headerBytes += line.toByteArray(Charsets.UTF_8).size + 2
+            headerCount++
+            if (headerBytes > MAX_HEADER_BYTES || headerCount > MAX_HEADER_COUNT) return
             val i = line.indexOf(':')
             if (i > 0) headers[line.substring(0, i).trim().lowercase()] = line.substring(i + 1).trim()
         }
@@ -1014,8 +1019,8 @@ class NearbyHttpServer(
             val c = input.read()
             if (c < 0) return if (sb.isEmpty()) null else sb.toString()
             if (c == '\n'.code) return sb.toString().trimEnd('\r')
+            if (sb.length >= MAX_HTTP_LINE_BYTES) throw java.io.IOException("HTTP line too long")
             sb.append(c.toChar())
-            if (sb.length > 8192) return sb.toString()
         }
     }
 
@@ -1113,6 +1118,9 @@ class NearbyHttpServer(
         private const val MAX_ATTEMPTS = 5
         private const val PEER_PROOF_WINDOW_MS = 30_000L
         private const val MAX_PEER_NONCES = 2_048
+        private const val MAX_HEADER_BYTES = 32 * 1_024
+        private const val MAX_HEADER_COUNT = 64
+        private const val MAX_HTTP_LINE_BYTES = 8 * 1_024
         private val PEER_NONCE = Regex("[0-9a-fA-F]{32}")
 
         /**
