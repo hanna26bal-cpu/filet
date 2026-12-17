@@ -46,7 +46,6 @@ jobs:
         run: |
           set -euo pipefail
           sdkmanager --install "platforms;android-37.0" "cmake;3.22.1"
-          yes | sdkmanager --licenses
           # Android SDK publishes API 37 as android-37.0, while AGP 9.2.1
           # resolves compileSdk 37 using the legacy android-37 directory name.
           # Provide that expected name without copying or altering platform files.
