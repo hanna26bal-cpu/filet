@@ -71,6 +71,11 @@ object LockerBackup {
     /** Writes the backup to [out]. [onFile] is told after each sealed file. */
     internal fun write(out: OutputStream, key: ByteArray, index: ByteArray, files: List<File>, meta: ByteArray? = null, onFile: (Int) -> Unit) {
         val totalBytes = files.sumOf { it.length() }
+        require(key.isNotEmpty() && key.size <= MAX_KEY_BYTES) { "Locker key metadata exceeds the supported size limits" }
+        require(index.isNotEmpty() && index.size <= MAX_INDEX_BYTES) { "Locker index exceeds the supported size limits" }
+        require(meta == null || (meta.isNotEmpty() && meta.size <= MAX_META_BYTES)) {
+            "Locker record exceeds the supported size limits"
+        }
         require(files.size <= MAX_FILES && totalBytes <= MAX_TOTAL_BYTES) { "Locker backup exceeds the supported size limits" }
         ZipOutputStream(out.buffered(1 shl 16)).use { z ->
             z.setLevel(0)
