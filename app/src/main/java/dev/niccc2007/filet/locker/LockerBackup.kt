@@ -40,6 +40,12 @@ object LockerBackup {
     internal const val INDEX = "index"
     internal const val META = "meta"
     internal const val FILES = "files/"
+    private const val MAX_FILES = 1_000_000
+    private const val MAX_TOTAL_BYTES = 1L shl 40
+    private const val MAX_MANIFEST_BYTES = 1_024
+    private const val MAX_KEY_BYTES = 64 * 1_024
+    private const val MAX_INDEX_BYTES = 256 * 1_024 * 1_024
+    private const val MAX_META_BYTES = 1 * 1_024 * 1_024
 
     /** What the manifest says. */
     data class Manifest(val files: Int, val bytes: Long)
@@ -49,8 +55,8 @@ object LockerBackup {
     fun readManifest(raw: ByteArray): Manifest? {
         val lines = String(raw, Charsets.US_ASCII).split('\n')
         if (lines.size < 3 || lines[0] != MAGIC) return null
-        val files = lines[1].toIntOrNull()?.takeIf { it >= 0 } ?: return null
-        val bytes = lines[2].toLongOrNull()?.takeIf { it >= 0 } ?: return null
+        val files = lines[1].toIntOrNull()?.takeIf { it in 0..MAX_FILES } ?: return null
+        val bytes = lines[2].toLongOrNull()?.takeIf { it in 0..MAX_TOTAL_BYTES } ?: return null
         return Manifest(files, bytes)
     }
 
@@ -96,20 +102,52 @@ object LockerBackup {
         var key: ByteArray? = null
         var index: ByteArray? = null
         var meta: ByteArray? = null
+        var sawKey = false
+        var sawIndex = false
+        var sawMeta = false
         var count = 0
+        var totalBytes = 0L
+        val names = HashSet<String>()
         val folder = File(into, "files").also { it.mkdirs() }
+
         ZipInputStream(input.buffered(1 shl 16)).use { z ->
             while (true) {
                 val e = z.nextEntry ?: break
-                when {
-                    e.isDirectory -> Unit
-                    e.name == MANIFEST -> manifest = readManifest(z.readBytes()) ?: return null
-                    e.name == KEY -> key = z.readBytes()
-                    e.name == INDEX -> index = z.readBytes()
-                    e.name == META -> meta = z.readBytes()
+                if (e.isDirectory) continue
+                if (manifest == null && e.name != MANIFEST) return null
+                when (e.name) {
+                    MANIFEST -> {
+                        if (manifest != null) return null
+                        val raw = readBounded(z, MAX_MANIFEST_BYTES) ?: return null
+                        manifest = readManifest(raw) ?: return null
+                        val available = into.parentFile?.usableSpace ?: 0L
+                        if (available > 0L && manifest!!.bytes > available) return null
+                    }
+                    KEY -> {
+                        if (sawKey) return null
+                        sawKey = true
+                        key = readBounded(z, MAX_KEY_BYTES) ?: return null
+                    }
+                    INDEX -> {
+                        if (sawIndex) return null
+                        sawIndex = true
+                        index = readBounded(z, MAX_INDEX_BYTES) ?: return null
+                    }
+                    META -> {
+                        if (sawMeta) return null
+                        sawMeta = true
+                        meta = readBounded(z, MAX_META_BYTES) ?: return null
+                    }
                     else -> {
                         val name = safeName(e.name) ?: return null
-                        File(folder, name).outputStream().use { z.copyTo(it, 1 shl 16) }
+                        if (!names.add(name)) return null
+                        val m = manifest ?: return null
+                        if (count >= m.files) return null
+                        val remaining = m.bytes - totalBytes
+                        if (remaining < 0L) return null
+                        val dest = File(folder, name)
+                        val copied = dest.outputStream().use { copyBounded(z, it, remaining) } ?: return null
+                        totalBytes += copied
                         count++
                         onFile(count)
                     }
@@ -117,8 +155,39 @@ object LockerBackup {
             }
         }
         val m = manifest ?: return null
-        if (count != m.files) return null
+        if (count != m.files || totalBytes != m.bytes) return null
         return Unpacked(m, key ?: return null, index ?: return null, count, meta)
+    }
+
+    /** Bounded metadata read; null means the entry exceeded its format limit. */
+    private fun readBounded(input: InputStream, maxBytes: Int): ByteArray? {
+        val out = java.io.ByteArrayOutputStream(minOf(maxBytes, 64 * 1024))
+        val buffer = ByteArray(64 * 1024)
+        var total = 0
+        while (true) {
+            val remaining = maxBytes - total
+            val request = minOf(buffer.size.toLong(), remaining.toLong() + 1L).toInt()
+            val n = input.read(buffer, 0, request)
+            if (n < 0) return out.toByteArray()
+            if (n > remaining) return null
+            out.write(buffer, 0, n)
+            total += n
+        }
+    }
+
+    /** Copy one archive member without allowing it to exceed the remaining manifest budget. */
+    private fun copyBounded(input: InputStream, output: OutputStream, maxBytes: Long): Long? {
+        val buffer = ByteArray(64 * 1024)
+        var total = 0L
+        while (true) {
+            val remaining = maxBytes - total
+            val request = minOf(buffer.size.toLong(), remaining + 1L).toInt()
+            val n = input.read(buffer, 0, request)
+            if (n < 0) return total
+            if (n.toLong() > remaining) return null
+            output.write(buffer, 0, n)
+            total += n
+        }
     }
 
     /**
@@ -127,17 +196,32 @@ object LockerBackup {
      * files are not all there (the manifest's count).
      */
     internal fun head(zip: java.util.zip.ZipFile): Unpacked? {
-        val m = zip.getEntry(MANIFEST)?.let { e -> zip.getInputStream(e).use { readManifest(it.readBytes()) } } ?: return null
-        val key = zip.getEntry(KEY)?.let { e -> zip.getInputStream(e).use { it.readBytes() } } ?: return null
-        val index = zip.getEntry(INDEX)?.let { e -> zip.getInputStream(e).use { it.readBytes() } } ?: return null
-        val meta = zip.getEntry(META)?.let { e -> zip.getInputStream(e).use { it.readBytes() } }
+        val manifestEntry = zip.getEntry(MANIFEST) ?: return null
+        if (manifestEntry.size !in 1..MAX_MANIFEST_BYTES.toLong()) return null
+        val m = zip.getInputStream(manifestEntry).use { readBounded(it, MAX_MANIFEST_BYTES)?.let(::readManifest) } ?: return null
+        val keyEntry = zip.getEntry(KEY) ?: return null
+        val indexEntry = zip.getEntry(INDEX) ?: return null
+        if (keyEntry.size !in 1..MAX_KEY_BYTES.toLong()) return null
+        if (indexEntry.size !in 1..MAX_INDEX_BYTES.toLong()) return null
+        val key = zip.getInputStream(keyEntry).use { readBounded(it, MAX_KEY_BYTES) } ?: return null
+        val index = zip.getInputStream(indexEntry).use { readBounded(it, MAX_INDEX_BYTES) } ?: return null
+        val metaEntry = zip.getEntry(META)
+        val meta = if (metaEntry == null) null else {
+            if (metaEntry.size !in 1..MAX_META_BYTES.toLong()) return null
+            zip.getInputStream(metaEntry).use { readBounded(it, MAX_META_BYTES) } ?: return null
+        }
         var count = 0
+        var totalBytes = 0L
+        val names = HashSet<String>()
         for (e in zip.entries()) {
             if (e.isDirectory || e.name == MANIFEST || e.name == KEY || e.name == INDEX || e.name == META) continue
-            safeName(e.name) ?: return null
+            val name = safeName(e.name) ?: return null
+            if (!names.add(name) || e.size < 0L) return null
+            if (e.size > m.bytes - totalBytes) return null
+            totalBytes += e.size
             count++
         }
-        if (count != m.files) return null
+        if (count != m.files || totalBytes != m.bytes) return null
         return Unpacked(m, key, index, count, meta)
     }
 }

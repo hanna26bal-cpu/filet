@@ -93,6 +93,49 @@ class LockerBackupTest {
         assertEquals(LockerVault.Backup.LOCKED, v.exportBackup(ByteArrayOutputStream(), "x".toCharArray()))
     }
 
+    @Test fun `an entry cannot expand beyond the declared backup byte count`() {
+        val zip = ByteArrayOutputStream()
+        java.util.zip.ZipOutputStream(zip).use { z ->
+            fun put(name: String, bytes: ByteArray) {
+                z.putNextEntry(java.util.zip.ZipEntry(name))
+                z.write(bytes)
+                z.closeEntry()
+            }
+            put(LockerBackup.MANIFEST, LockerBackup.manifest(LockerBackup.Manifest(1, 1)))
+            put(LockerBackup.KEY, byteArrayOf(1))
+            put(LockerBackup.INDEX, byteArrayOf(1))
+            put("files/a", byteArrayOf(1, 2))
+        }
+        assertNull(LockerBackup.read(ByteArrayInputStream(zip.toByteArray()), File(root, "overrun"), {}))
+    }
+
+    @Test fun `duplicate backup file names are refused`() {
+        val zip = ByteArrayOutputStream()
+        java.util.zip.ZipOutputStream(zip).use { z ->
+            fun put(name: String, bytes: ByteArray) {
+                z.putNextEntry(java.util.zip.ZipEntry(name))
+                z.write(bytes)
+                z.closeEntry()
+            }
+            put(LockerBackup.MANIFEST, LockerBackup.manifest(LockerBackup.Manifest(2, 2)))
+            put(LockerBackup.KEY, byteArrayOf(1))
+            put(LockerBackup.INDEX, byteArrayOf(1))
+            put("files/a", byteArrayOf(1))
+            put("files/a", byteArrayOf(2))
+        }
+        assertNull(LockerBackup.read(ByteArrayInputStream(zip.toByteArray()), File(root, "duplicate"), {}))
+    }
+
+    @Test fun `oversized backup metadata is refused`() {
+        val zip = ByteArrayOutputStream()
+        java.util.zip.ZipOutputStream(zip).use { z ->
+            z.putNextEntry(java.util.zip.ZipEntry(LockerBackup.MANIFEST))
+            z.write(ByteArray(2 * 1024))
+            z.closeEntry()
+        }
+        assertNull(LockerBackup.read(ByteArrayInputStream(zip.toByteArray()), File(root, "large-manifest"), {}))
+    }
+
     @Test fun `the manifest and names inside are checked`() {
         assertEquals(LockerBackup.Manifest(3, 900), LockerBackup.readManifest(LockerBackup.manifest(LockerBackup.Manifest(3, 900))))
         assertNull(LockerBackup.readManifest("FLB9\n1\n2\n".toByteArray()))

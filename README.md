@@ -81,6 +81,7 @@ not modified by this fork. The original GPL-3.0 license and copyright notices ar
 | Paired-peer HTTP authentication | Do not trust the publicly announced mDNS name as a credential; require a request-bound HMAC, short timestamp window, and one-use nonce. | Android LAN-server regression test added; requires on-device execution. |
 | Fast-share keys | Keep the full 192-bit random key instead of truncating it to 48 bits. | Code change; key-length regression test pending. |
 | WebDAV default access code | Increase automatically generated codes from 4 characters (~19 bits) to 16 readable characters (~75 bits); user-pinned codes remain unchanged. | Access-code unit test added. |
+| Locker backup import | Bound manifest/key/index/meta reads, cap file count and total bytes, verify the manifest byte total, reject duplicate entries, and check available storage before writing. | Backup-import regression tests added. |
 
 These are fork-maintenance changes, not claims about the upstream author's current code. The original
 feature descriptions and creator credits below remain those of the upstream project.
