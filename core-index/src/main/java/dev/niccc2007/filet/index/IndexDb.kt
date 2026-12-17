@@ -119,7 +119,9 @@ class IndexDb private constructor(val db: SQLiteDatabase, val hasFts: Boolean) {
         }
 
         private fun hasMigrationMarker(file: File): Boolean {
-            if (!file.isFile || file.length() == 0L) return false
+            // A durable marker alone is not proof that migration completed: the process may
+            // have died after writing it but before the destination passed validation.
+            if (!isHealthyIndexDb(file)) return false
             return try {
                 val candidate = SQLiteDatabase.openOrCreateDatabase(file, null)
                 try {
