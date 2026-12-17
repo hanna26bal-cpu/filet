@@ -177,13 +177,15 @@ class WalkSearchSource(
         val emitted = java.util.concurrent.atomic.AtomicInteger(0)
 
         for (root in roots) launch {
-            val rootStat = try {
-                vfs.stat(root)
-            } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                null
-            }
+            val rootStat = if (deep && root.scheme == "local") {
+                try {
+                    vfs.stat(root)
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    null
+                }
+            } else null
             val rootIdentity = rootStat?.let {
                 if (root.scheme == "local" && it.device != 0L && it.inode > 0L) it.device to it.inode else null
             }
