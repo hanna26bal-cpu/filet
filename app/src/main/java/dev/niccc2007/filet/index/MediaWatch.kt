@@ -155,10 +155,15 @@ class MediaWatch(
         // delta rather than in neither.
         val gens = MediaChanges.generations(context)
         val rows = kotlinx.coroutines.withContext(Dispatchers.IO) { MediaChanges.everything(context) }
-        val added = runCatching {
-            index.seed(local, rows.map { SeedEntry(VPath.of("local", it.osPath), it.isDir, it.size, it.mtime) })
-        }.getOrDefault(0)
-        for ((volume, g) in gens) if (sp.getLong("gen." + volume, -1L) < 0) sp.edit().putLong("gen." + volume, g).apply()
+        // Do not advance the MediaStore generation when the index write failed or was cancelled:
+        // the next catch-up must still see the changes that this seed did not commit.
+        val added = index.seed(
+            local,
+            rows.map { SeedEntry(VPath.of("local", it.osPath), it.isDir, it.size, it.mtime) },
+        )
+        for ((volume, g) in gens) {
+            if (sp.getLong("gen." + volume, -1L) < 0) sp.edit().putLong("gen." + volume, g).apply()
+        }
         return added
     }
 }

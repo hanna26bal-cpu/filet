@@ -75,6 +75,7 @@ not modified by this fork. The original GPL-3.0 license and copyright notices ar
 | APK DEX metadata | Bound each DEX entry to 32 MiB and total DEX input to 64 MiB; oversized or malformed entries are skipped without unbounded reads. | JVM boundary tests added. |
 | Duplicate detection | Confirm hash matches with a byte-for-byte stream comparison before reporting duplicates. | JVM stream-comparison tests added. |
 | Empty archive indexing | Treat a valid archive with zero files as a successful empty listing, not as an unreadable archive that is retried forever. | JVM archive-provider regression test added. |
+| Background index retries | Let cancellation propagate and return WorkManager retry results when storage-root discovery or a scheduled crawl fails, rather than marking failed work as successful. MediaStore seed failures no longer advance the saved generation. | Code paths hardened; device/worker tests pending. |
 
 These are fork-maintenance changes, not claims about the upstream author's current code. The original
 feature descriptions and creator credits below remain those of the upstream project.

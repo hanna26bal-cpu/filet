@@ -177,7 +177,13 @@ class IndexCoordinator(
                 // answers from it at once - then bounded passes like any other unasked work,
                 // never with the service, which is the person's to start.
                 CrawlKind.BUILD -> {
-                    runCatching { seedFromMedia(local) }
+                    try {
+                        seedFromMedia(local)
+                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                        throw cancelled
+                    } catch (failure: Exception) {
+                        android.util.Log.w("FiletIndex", "MediaStore seed failed; continuing with a filesystem crawl.", failure)
+                    }
                     crawl(local, budgetMs = BACKGROUND_BUDGET_MS)
                 }
                 // Rows are held. Visit what may have changed and leave the rest alone.
@@ -213,7 +219,13 @@ class IndexCoordinator(
         if (running?.isActive == true) return
         if (path.scheme != "local") return
         running = scope.launch {
-            runCatching { index.crawl(listOf(path), budgetMs = FOLDER_BUDGET_MS) { _, _ -> } }
+            try {
+                index.crawl(listOf(path), budgetMs = FOLDER_BUDGET_MS) { _, _ -> }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                android.util.Log.w("FiletIndex", "Folder index pass failed.", failure)
+            }
         }
     }
 
@@ -227,23 +239,24 @@ class IndexCoordinator(
                 pausable = true,
                 runAgain = { crawl(roots, budgetMs) },
             )
-            val result = runCatching {
+            try {
                 // The path as well as the count: a number moving in thousands looks exactly
                 // like a number that has stopped, and that is what made a long crawl read as
                 // a hung app.
                 val known = index.status.value.files
-                index.crawl(roots, budgetMs) { seen, at ->
+                val r = index.crawl(roots, budgetMs) { seen, at ->
                     // Reported between folders and outside any transaction, so a pause held here
                     // holds no lock anything else is waiting on.
                     ledger.holdIfPaused(jobId)
                     ledger.progress(jobId, crawlFraction(seen, known), IndexRun.readingLine(seen, at?.path))
                 }
-            }
-            result.onSuccess { r ->
                 if (r.complete) ledger.finish(jobId, "${r.seenFiles} files, ${r.changedDirs} folders changed")
                 else ledger.finish(jobId, "background pass: ${r.seenFiles} files in the time it had")
-            }.onFailure { e ->
-                ledger.fail(jobId, e.message ?: "index failed")
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                ledger.finish(jobId, "Stopped")
+                throw cancelled
+            } catch (failure: Exception) {
+                ledger.fail(jobId, failure.message ?: "index failed")
             }
         }
     }
@@ -574,15 +587,29 @@ class IndexWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
         if (!graph.prefs.indexEnabled.value) return Result.success()
         // A sweep that was armed while Smart and fires after Manual was chosen does nothing.
         if (!graph.prefs.indexAuto.value) return Result.success()
-        val all = runCatching { graph.vfs.roots().map { it.path } }.getOrElse { emptyList() }
+        val all = try {
+            graph.vfs.roots().map { it.path }
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            android.util.Log.w("FiletIndex", "Could not read storage roots for maintenance.", failure)
+            return Result.retry()
+        }
         // Local drives and opted-in shares only. This tier walked every root, shares included,
         // for two minutes every twelve hours - on charge, but over Wi-Fi to a NAS that may be
         // asleep, which is a cost the charger does not pay.
         // Not even opted-in shares any more: those are ShareIndexWorker's, on Wi-Fi.
         val roots = Indexable.volumes(all)
         if (roots.isEmpty()) return Result.success()
-        runCatching { graph.index.crawl(roots, budgetMs = 120_000) }
-        return Result.success()
+        return try {
+            graph.index.crawl(roots, budgetMs = 120_000)
+            Result.success()
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            android.util.Log.w("FiletIndex", "Scheduled local index pass failed; WorkManager will retry.", failure)
+            Result.retry()
+        }
     }
 }
 
@@ -601,15 +628,30 @@ class ShareIndexWorker(context: Context, params: WorkerParameters) : CoroutineWo
         if (!graph.prefs.indexAuto.value) return Result.success()
         val asked = graph.indexCoordinator.indexedShares()
         if (asked.isEmpty()) return Result.success()
-        val all = runCatching { graph.vfs.roots().map { it.path } }.getOrElse { emptyList() }
+        val all = try {
+            graph.vfs.roots().map { it.path }
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            android.util.Log.w("FiletIndex", "Could not read share roots for maintenance.", failure)
+            return Result.retry()
+        }
         val shares = Indexable.volumes(all, asked).filter { it.scheme in VolumeKey.REMOTE_SCHEMES }
         val deadline = System.currentTimeMillis() + IndexCoordinator.SHARE_BUDGET_MS
+        var failed = false
         for (share in shares) {
             val left = deadline - System.currentTimeMillis()
             if (left <= 0) break
-            runCatching { graph.index.crawl(listOf(share), budgetMs = left) }
+            try {
+                graph.index.crawl(listOf(share), budgetMs = left)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                failed = true
+                android.util.Log.w("FiletIndex", "Scheduled share index pass failed.", failure)
+            }
         }
-        return Result.success()
+        return if (failed) Result.retry() else Result.success()
     }
 }
 
