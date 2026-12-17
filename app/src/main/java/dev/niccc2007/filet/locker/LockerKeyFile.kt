@@ -114,6 +114,9 @@ object LockerKeyFile {
 
     private fun bytes(i: DataInputStream, max: Int): ByteArray = ByteArray(i.readInt().also { require(it in 1..max) { "Locker key field" } }).also { i.readFully(it) }
 
+    /** Upper bound for imported password slots; prevents hostile backups forcing extreme KDF work. */
+    internal const val MAX_ROUNDS = 2_000_000
+
     /** "FLKK". */
     const val MAGIC = 0x464c4b4b
     private val AAD = "filet-locker-key-2".toByteArray()
