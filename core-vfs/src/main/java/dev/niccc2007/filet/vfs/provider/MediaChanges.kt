@@ -69,7 +69,7 @@ object MediaChanges {
      * without it if a build refuses - every row is then a file, and the folders are still made
      * from the paths above them.
      */
-    fun everything(context: Context): Sequence<Row> {
+    fun everything(context: Context): Sequence<Row>? {
         val uri = MediaStore.Files.getContentUri("external")
         val base = arrayOf(
             MediaStore.MediaColumns.DATA,
@@ -78,7 +78,14 @@ object MediaChanges {
         )
         val out = ArrayList<Row>()
         fun read(withFormat: Boolean): Boolean = runCatching {
-            context.contentResolver.query(uri, if (withFormat) base + "format" else base, null, null, null)?.use { c ->
+            val cursor = context.contentResolver.query(
+                uri,
+                if (withFormat) base + "format" else base,
+                null,
+                null,
+                null,
+            ) ?: error("no MediaStore cursor")
+            cursor.use { c ->
                 while (c.moveToNext()) {
                     val path = c.getString(0) ?: continue
                     val dir = withFormat && !c.isNull(3) && c.getInt(3) == FORMAT_ASSOCIATION
@@ -90,7 +97,7 @@ object MediaChanges {
         }.getOrDefault(false)
         if (!read(withFormat = true)) {
             out.clear()
-            read(withFormat = false)
+            if (!read(withFormat = false)) return null
         }
         return out.asSequence()
     }

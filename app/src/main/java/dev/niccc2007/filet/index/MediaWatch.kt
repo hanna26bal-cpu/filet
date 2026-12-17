@@ -111,7 +111,9 @@ class MediaWatch(
                 val stored = sp.getLong(key, -1L)
                 when (MediaDelta.plan(stored, current)) {
                     MediaDelta.Plan.NOTHING -> continue
-                    MediaDelta.Plan.BASELINE -> Unit
+                    // No saved generation means no trustworthy delta boundary. Ask the bounded
+                    // filesystem pass to establish a baseline before recording this generation.
+                    MediaDelta.Plan.BASELINE -> fallback()
                     MediaDelta.Plan.RESET -> fallback()
                     MediaDelta.Plan.DELTA -> {
                         // A failed query is not "nothing changed": the generation is left where
@@ -155,6 +157,7 @@ class MediaWatch(
         // delta rather than in neither.
         val gens = MediaChanges.generations(context)
         val rows = kotlinx.coroutines.withContext(Dispatchers.IO) { MediaChanges.everything(context) }
+            ?: throw java.io.IOException("MediaStore seed query failed")
         // Do not advance the MediaStore generation when the index write failed or was cancelled:
         // the next catch-up must still see the changes that this seed did not commit.
         val added = index.seed(
