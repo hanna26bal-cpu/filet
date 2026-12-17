@@ -344,8 +344,15 @@ Java_dev_niccc2007_filet_vfs_provider_RarNative_nativeExtract(
 
     if (a != NULL) {
         struct archive_entry *entry;
-        int r;
-        while ((r = archive_read_next_header(a, &entry)) == ARCHIVE_OK || r == ARCHIVE_WARN) {
+        unsigned header_retries = 0;
+        for (;;) {
+            int r = archive_read_next_header(a, &entry);
+            if (r == ARCHIVE_RETRY) {
+                if (++header_retries <= 8) continue;
+                break;
+            }
+            if (r != ARCHIVE_OK && r != ARCHIVE_WARN) break;
+            header_retries = 0;
             const char *name = archive_entry_pathname_utf8(entry);
             if (name == NULL) name = archive_entry_pathname(entry);
             if (name == NULL || strcmp(name, wanted) != 0) {
@@ -369,11 +376,17 @@ Java_dev_niccc2007_filet_vfs_provider_RarNative_nativeExtract(
              */
             written = 0;
             int broken = 0;
+            unsigned data_retries = 0;
             char buffer[BLOCK_SIZE];
             for (;;) {
                 ssize_t got = archive_read_data(a, buffer, sizeof(buffer));
                 if (got == 0) break;
-                if (got == ARCHIVE_WARN || got == ARCHIVE_RETRY) continue;
+                if (got == ARCHIVE_WARN || got == ARCHIVE_RETRY) {
+                    if (++data_retries <= 8) continue;
+                    broken = 1;
+                    break;
+                }
+                data_retries = 0;
                 if (got < 0) { broken = 1; break; }
                 ssize_t left = got;
                 char *from = buffer;
