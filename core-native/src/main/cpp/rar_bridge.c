@@ -159,47 +159,40 @@ static struct archive *open_rar(const char *path, const char *passphrase, jlong 
     return a;
 }
 
-/** Why reading stopped, in the same wire format as an entry: `!` where isDir goes, then words. */
-static jstring stop_line(JNIEnv *env, const char *why) {
+/** Why reading stopped, in the same wire format as an entry. Caller frees the result. */
+static char *stop_line(const char *why) {
     char line[600];
-    snprintf(line, sizeof(line), "!\t0\t0\t-\t%s", (why != NULL && why[0] != '\0') ? why : "unreadable");
-    return (*env)->NewStringUTF(env, line);
+    int n = snprintf(line, sizeof(line), "!\\t0\\t0\\t-\\t%s",
+                     (why != NULL && why[0] != '\\0') ? why : "unreadable");
+    if (n < 0) return NULL;
+    size_t len = strnlen(line, sizeof(line));
+    char *out = (char *) malloc(len + 1);
+    if (out != NULL) memcpy(out, line, len + 1);
+    return out;
 }
 
-/** Throw nothing, return NULL. A failure here is "this is not a readable RAR", not a crash. */
-static jstring describe(JNIEnv *env, struct archive_entry *entry, int damaged) {
+/** A tab-separated entry line. Caller frees the result; no JNI local ref is held per entry. */
+static char *describe(struct archive_entry *entry, int damaged) {
     const char *name = archive_entry_pathname_utf8(entry);
     if (name == NULL) name = archive_entry_pathname(entry);
     if (name == NULL) return NULL;
 
-    /*
-     * One tab-separated line per entry: isDir, size, mtime, flags, name. Flags is `d` for an
-     * entry whose data does not reach its end (the archive is cut short or broken inside it),
-     * `-` otherwise.
-     *
-     * A flat string rather than a Java object built field by field across the JNI boundary.
-     * Constructing objects from C means a local reference per field and a table that overflows
-     * quietly at a few hundred entries; a string array is one reference each and the parsing is
-     * four lines of Kotlin. The name goes LAST because it is the only field that can contain a
-     * tab, so the split is bounded and a hostile filename cannot shift the other columns.
-     */
     char header[96];
-    snprintf(header, sizeof(header), "%d\t%lld\t%lld\t%s\t",
-             archive_entry_filetype(entry) == AE_IFDIR ? 1 : 0,
-             (long long) archive_entry_size(entry),
-             (long long) archive_entry_mtime(entry),
-             damaged ? "d" : "-");
+    int written = snprintf(header, sizeof(header), "%d\\t%lld\\t%lld\\t%s\\t",
+                           archive_entry_filetype(entry) == AE_IFDIR ? 1 : 0,
+                           (long long) archive_entry_size(entry),
+                           (long long) archive_entry_mtime(entry),
+                           damaged ? "d" : "-");
+    if (written < 0 || (size_t) written >= sizeof(header)) return NULL;
 
-    size_t header_len = strlen(header);
+    size_t header_len = (size_t) written;
     size_t name_len = strlen(name);
+    if (name_len > (size_t) -1 - header_len - 1) return NULL;
     char *line = (char *) malloc(header_len + name_len + 1);
     if (line == NULL) return NULL;
     memcpy(line, header, header_len);
     memcpy(line + header_len, name, name_len + 1);
-
-    jstring out = (*env)->NewStringUTF(env, line);
-    free(line);
-    return out;
+    return line;
 }
 
 JNIEXPORT jobjectArray JNICALL
@@ -209,86 +202,118 @@ Java_dev_niccc2007_filet_vfs_provider_RarNative_nativeList(
 
     const char *path = (*env)->GetStringUTFChars(env, jpath, NULL);
     if (path == NULL) return NULL;
-    const char *passphrase = jpassphrase == NULL
-        ? NULL : (*env)->GetStringUTFChars(env, jpassphrase, NULL);
+    const char *passphrase = NULL;
+    if (jpassphrase != NULL) {
+        passphrase = (*env)->GetStringUTFChars(env, jpassphrase, NULL);
+        if (passphrase == NULL) {
+            (*env)->ReleaseStringUTFChars(env, jpath, path);
+            return NULL;
+        }
+    }
 
     char why[512];
     struct archive *a = open_rar(path, passphrase, base, why, sizeof(why));
     (*env)->ReleaseStringUTFChars(env, jpath, path);
     if (jpassphrase != NULL) (*env)->ReleaseStringUTFChars(env, jpassphrase, passphrase);
+
     jclass string_class = (*env)->FindClass(env, "java/lang/String");
+    if (string_class == NULL) return NULL;
     if (a == NULL) {
-        /* Not an empty array: an archive that cannot be opened is not an empty archive, and
-         * reporting it as one is what put "Folder is empty" on a damaged RAR. */
-        jobjectArray only = (*env)->NewObjectArray(env, 1, string_class, NULL);
-        if (only != NULL) (*env)->SetObjectArrayElement(env, only, 0, stop_line(env, why));
+        char *error = stop_line(why);
+        jobjectArray only = (*env)->NewObjectArray(env, error != NULL ? 1 : 0, string_class, NULL);
+        if (only != NULL && error != NULL) {
+            jstring item = (*env)->NewStringUTF(env, error);
+            if (item != NULL) {
+                (*env)->SetObjectArrayElement(env, only, 0, item);
+                (*env)->DeleteLocalRef(env, item);
+            }
+        }
+        free(error);
         return only;
     }
 
-    /*
-     * Collected into a growing C array first, then copied into one Java array.
-     *
-     * The obvious alternative - a Java ArrayList built as we go - needs a method call and a
-     * local reference per entry across the boundary, and JNI's local reference table is small.
-     * This way there is exactly one Java allocation, sized once the count is known.
-     */
+    /* Keep native strings, not jstrings: local JNI references are limited per native frame. */
     size_t capacity = 64;
     size_t count = 0;
-    jstring *lines = (jstring *) malloc(capacity * sizeof(jstring));
+    char **lines = (char **) calloc(capacity, sizeof(char *));
     if (lines == NULL) {
         archive_read_free(a);
         return NULL;
     }
 
-    /*
-     * ARCHIVE_WARN is a header read with something odd about it (a name that did not convert,
-     * an attribute not understood): the entry is real and is listed. Stopping at the first one,
-     * as this loop used to, listed nothing for an archive whose first entry carried a warning.
-     * Only FATAL ends the listing, and then what was read so far is kept and the reason follows
-     * it, so a cut-short archive still lists every entry before the cut.
-     */
     struct archive_entry *entry;
     char stopped[512];
-    stopped[0] = '\0';
+    stopped[0] = '\\0';
+    unsigned retries = 0;
     for (;;) {
-        if (count >= MAX_ENTRIES) break;
+        if (count >= MAX_ENTRIES) {
+            snprintf(stopped, sizeof(stopped), "%s", "entry limit reached");
+            break;
+        }
         int r = archive_read_next_header(a, &entry);
         if (r == ARCHIVE_EOF) break;
-        if (r == ARCHIVE_RETRY) continue;
+        if (r == ARCHIVE_RETRY) {
+            if (++retries <= 8) continue;
+            snprintf(stopped, sizeof(stopped), "%s", "archive reader repeatedly requested retry");
+            break;
+        }
+        retries = 0;
         if (r < ARCHIVE_WARN) {
             const char *e = archive_error_string(a);
             snprintf(stopped, sizeof(stopped), "%s", e != NULL ? e : "damaged");
             break;
         }
-        /* Headers only; the data is read on demand by nativeExtract. A skip that fails means
-         * this entry's data does not reach its end: it is listed, and marked. */
+
         int skipped = archive_read_data_skip(a);
-        jstring line = describe(env, entry, skipped < ARCHIVE_WARN);
-        if (line == NULL) continue;
-        /* +1 keeps a slot free for the line saying why reading stopped. */
-        if (count + 1 >= capacity) {
+        char *line = describe(entry, skipped < ARCHIVE_WARN);
+        if (line == NULL) {
+            snprintf(stopped, sizeof(stopped), "%s", "could not allocate an archive entry");
+            break;
+        }
+
+        if (count == capacity) {
             size_t next = capacity * 2;
-            jstring *grown = (jstring *) realloc(lines, next * sizeof(jstring));
-            if (grown == NULL) break;
+            if (next > MAX_ENTRIES) next = MAX_ENTRIES;
+            if (next <= capacity) {
+                free(line);
+                snprintf(stopped, sizeof(stopped), "%s", "entry limit reached");
+                break;
+            }
+            char **grown = (char **) realloc(lines, next * sizeof(char *));
+            if (grown == NULL) {
+                free(line);
+                snprintf(stopped, sizeof(stopped), "%s", "out of memory while listing archive");
+                break;
+            }
             lines = grown;
             capacity = next;
         }
         lines[count++] = line;
     }
     archive_read_free(a);
-    if (stopped[0] != '\0') {
-        jstring line = stop_line(env, stopped);
-        if (line != NULL) lines[count++] = line;
-    }
 
-    jobjectArray out = (*env)->NewObjectArray(env, (jsize) count, string_class, NULL);
+    char *stop = stopped[0] != '\\0' ? stop_line(stopped) : NULL;
+    size_t array_count = count + (stop != NULL ? 1 : 0);
+    jobjectArray out = (*env)->NewObjectArray(env, (jsize) array_count, string_class, NULL);
     if (out != NULL) {
         for (size_t i = 0; i < count; i++) {
-            (*env)->SetObjectArrayElement(env, out, (jsize) i, lines[i]);
+            jstring item = (*env)->NewStringUTF(env, lines[i]);
+            if (item == NULL) break;
+            (*env)->SetObjectArrayElement(env, out, (jsize) i, item);
+            (*env)->DeleteLocalRef(env, item);
+            if ((*env)->ExceptionCheck(env)) break;
+        }
+        if (stop != NULL && !(*env)->ExceptionCheck(env)) {
+            jstring item = (*env)->NewStringUTF(env, stop);
+            if (item != NULL) {
+                (*env)->SetObjectArrayElement(env, out, (jsize) count, item);
+                (*env)->DeleteLocalRef(env, item);
+            }
         }
     }
-    for (size_t i = 0; i < count; i++) (*env)->DeleteLocalRef(env, lines[i]);
+    for (size_t i = 0; i < count; i++) free(lines[i]);
     free(lines);
+    free(stop);
     return out;
 }
 
@@ -300,8 +325,19 @@ Java_dev_niccc2007_filet_vfs_provider_RarNative_nativeExtract(
     const char *path = (*env)->GetStringUTFChars(env, jpath, NULL);
     if (path == NULL) return -1;
     const char *wanted = (*env)->GetStringUTFChars(env, jentry, NULL);
-    const char *passphrase = jpassphrase == NULL
-        ? NULL : (*env)->GetStringUTFChars(env, jpassphrase, NULL);
+    if (wanted == NULL) {
+        (*env)->ReleaseStringUTFChars(env, jpath, path);
+        return -1;
+    }
+    const char *passphrase = NULL;
+    if (jpassphrase != NULL) {
+        passphrase = (*env)->GetStringUTFChars(env, jpassphrase, NULL);
+        if (passphrase == NULL) {
+            (*env)->ReleaseStringUTFChars(env, jentry, wanted);
+            (*env)->ReleaseStringUTFChars(env, jpath, path);
+            return -1;
+        }
+    }
 
     struct archive *a = open_rar(path, passphrase, base, NULL, 0);
     jlong written = -1;
