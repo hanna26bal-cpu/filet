@@ -79,9 +79,14 @@ not modified by this fork. The original GPL-3.0 license and copyright notices ar
 | MediaStore seed query | Treat a missing cursor or failed fallback query as an error, not an empty result; do not mark a failed seed as a completed baseline. | Code path hardened; ContentResolver failure test pending. |
 | RAR JNI listing | Keep entry text in native memory and create/release each JNI local reference while filling the Java array, avoiding local-reference-table exhaustion on large RARs. Repeated libarchive retries are bounded. | Native build and large-RAR fixture test pending. |
 | Paired-peer HTTP authentication | Do not trust the publicly announced mDNS name as a credential; require a request-bound HMAC, short timestamp window, and one-use nonce. | Android LAN-server regression test added; requires on-device execution. |
+| Fast-share keys | Keep the full 192-bit random key instead of truncating it to 48 bits. | Code change; key-length regression test pending. |
 
 These are fork-maintenance changes, not claims about the upstream author's current code. The original
 feature descriptions and creator credits below remain those of the upstream project.
+
+**Compatibility note:** the fork now rejects paired-peer HTTP requests authenticated only by the
+public mDNS service name. Paired clients must use the request-bound HMAC headers documented by
+the fork's `PeerRequestAuth` implementation.
 
 ---
 
