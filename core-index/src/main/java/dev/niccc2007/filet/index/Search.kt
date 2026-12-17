@@ -144,6 +144,8 @@ interface SearchSource {
  *   coroutine; a listener that throws is ignored, because indexing is never worth failing a
  *   search for.
  */
+private data class WalkPending(val path: VPath, val ancestorInodes: Set<Long> = emptySet())
+
 class WalkSearchSource(
     private val vfs: Vfs,
     private val onListed: suspend (dir: VPath, children: List<VNode>) -> Unit = { _, _ -> },
@@ -175,22 +177,52 @@ class WalkSearchSource(
         val emitted = java.util.concurrent.atomic.AtomicInteger(0)
 
         for (root in roots) launch {
-            val queue = ArrayDeque(listOf(root))
+            val rootStat = try {
+                vfs.stat(root)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                null
+            }
+            val rootInode = rootStat?.inode ?: 0L
+            val rootAncestors = if (rootInode > 0L && root.scheme == "local") setOf(rootInode) else emptySet()
+            val queue = ArrayDeque(listOf(WalkPending(root, rootAncestors)))
             val seen = HashSet<String>()
             var folders = 0
             while (queue.isNotEmpty() && emitted.get() < req.limit) {
                 ensureActive()
                 val dir = queue.removeFirst()
-                if (!seen.add(dir.toString())) continue
+                if (!seen.add(dir.path.toString())) continue
                 // The bin is never searched, nor handed to the index from here (CrawlScope).
-                val children = runCatching { vfs.list(dir) }.getOrNull()?.let(CrawlScope::indexable) ?: continue
+                val children = try {
+                    vfs.list(dir.path).let(CrawlScope::indexable)
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    continue
+                }
                 folders++
                 req.onWalked?.invoke(root, folders)
-                runCatching { onListed(dir, children) }
+                try {
+                    onListed(dir.path, children)
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    // Indexing is never worth failing a search for.
+                }
                 for (child in children) {
                     ensureActive()
                     if (child.hidden && !req.showHidden) continue
-                    if (deep && child.isDir) queue.addLast(child.path)
+                    if (deep && child.isDir) {
+                        val inode = child.inode
+                        val cycle = dir.path.scheme == "local" && inode > 0L && inode in dir.ancestorInodes
+                        if (!cycle) {
+                            val ancestors = if (dir.path.scheme == "local" && inode > 0L) {
+                                dir.ancestorInodes + inode
+                            } else dir.ancestorInodes
+                            queue.addLast(WalkPending(child.path, ancestors))
+                        }
+                    }
                     val hit = scoreOf(child, needles, words, parsed) ?: continue
                     if (emitted.incrementAndGet() > req.limit) return@launch
                     send(hit)

@@ -1,6 +1,7 @@
 package dev.niccc2007.filet.index
 
 import android.content.Context
+import android.system.Os
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import dev.niccc2007.filet.vfs.VNode
@@ -11,6 +12,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Assert.assertNull
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
@@ -69,6 +71,28 @@ class IndexSafetyOnDeviceTest {
             migrated.db.close()
             targetDir.deleteRecursively()
             listOf("", "-wal", "-shm").forEach { File(legacy.absolutePath + it).delete() }
+        }
+    }
+
+    @Test fun localIndexDoesNotFollowSymlinkBackToAnAncestor() = runBlocking {
+        val ctx = context
+        val root = File(ctx.cacheDir, "symlink-cycle-" + System.nanoTime()).apply { mkdirs() }
+        val child = File(root, "child").apply { mkdirs() }
+        val back = File(child, "back")
+        val dbDir = File(ctx.cacheDir, "symlink-cycle-db-" + System.nanoTime())
+        Os.symlink(root.absolutePath, back.absolutePath)
+        val index = SqliteIndex(ctx, Vfs(listOf(LocalProvider(listOf(root)))), dbDir = dbDir.absolutePath)
+        try {
+            val result = index.crawl(listOf(vpath(root)), budgetMs = 20_000)
+            assertTrue(result.complete)
+            assertTrue("the symlink itself remains visible", index.idFor(vpath(back)) != null)
+            assertNull("the scanner must not recurse through the symlink into an ancestor",
+                index.idFor(vpath(File(back, "child"))))
+        } finally {
+            index.close()
+            back.delete()
+            root.deleteRecursively()
+            dbDir.deleteRecursively()
         }
     }
 

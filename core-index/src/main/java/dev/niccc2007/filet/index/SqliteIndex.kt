@@ -837,7 +837,13 @@ class SqliteIndex(
                 // has reached yet - and registering it as a volume is the defect CrawlScope is
                 // for. Null when the VFS cannot say: nothing is dropped as a stray then, and a
                 // root no volume holds is refused rather than guessed at.
-                val drives = runCatching { vfs.roots().map { it.path.toString() }.toSet() }.getOrNull()
+                val drives = try {
+                    vfs.roots().map { it.path.toString() }.toSet()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    null
+                }
                 // The folder volumes an earlier build registered, dropped before anything is
                 // classified against them - see CrawlScope.strays. Judged against the VFS's own
                 // drives, so a real mount inside another is never mistaken for one.
@@ -1015,7 +1021,18 @@ class SqliteIndex(
                             // update finish at all: without it every pass re-lists every folder
                             // on the device, which on a large tree cannot be done inside any
                             // budget worth giving a background job.
-                            val dirMtime = runCatching { vfs.stat(dir)?.mtime ?: 0L }.getOrDefault(0L)
+                            val dirStat = try {
+                                vfs.stat(dir)
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (_: Exception) {
+                                null
+                            }
+                            val dirMtime = dirStat?.mtime ?: 0L
+                            val dirInode = dirStat?.inode ?: 0L
+                            val currentAncestors = if (dir.scheme == "local" && dirInode > 0L) {
+                                pending.ancestorInodes + dirInode
+                            } else pending.ancestorInodes
                             val known = knownDirMtime(parentId)
                             val unchanged = dirUnchanged(known, dirMtime)
                             if (unchanged && volComplete > 0L && knownDirGen(parentId) == volComplete) {
@@ -1032,7 +1049,14 @@ class SqliteIndex(
                             // under it - an unreadable folder was treated as an empty one. On a
                             // share that meant a dropped connection mid-pass wiped every folder
                             // not yet reached.
-                            val children = runCatching { vfs.list(dir) }.getOrNull()?.let(CrawlScope::indexable)
+                            val listed = try {
+                                vfs.list(dir)
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (_: Exception) {
+                                null
+                            }
+                            val children = listed?.let(CrawlScope::indexable)
                             if (children == null) {
                                 failures++
                                 when (CrawlScope.onUnreadable(remote, isRoot = parentId == rootId, consecutiveFailures = failures)) {
@@ -1067,7 +1091,17 @@ class SqliteIndex(
                                         memo = child.path,
                                         found = foundHere,
                                     )
-                                    if (child.isDir) queue.addLast(Pending(discovered++, id, child.path))
+                                    if (child.isDir) {
+                                        val childInode = child.inode
+                                        val isAncestorLink = dir.scheme == "local" &&
+                                            childInode > 0L && childInode in currentAncestors
+                                        if (!isAncestorLink) {
+                                            val childAncestors = if (dir.scheme == "local" && childInode > 0L) {
+                                                currentAncestors + childInode
+                                            } else currentAncestors
+                                            queue.addLast(Pending(discovered++, id, child.path, childAncestors))
+                                        }
+                                    }
                                     // Look inside only when the file is new or has actually
                                     // changed. Re-parsing every APK on every crawl would turn a
                                     // cheap metadata pass into a minutes-long one.
@@ -1177,6 +1211,9 @@ class SqliteIndex(
                         }
                         swept = true
                     }
+                } catch (cancelled: CancellationException) {
+                    complete = false
+                    throw cancelled
                 } finally {
                     // Whatever stopped the pass - the budget, a share going quiet, or a cancel -
                     // the share's unwalked half is written down, so the next pass continues it.

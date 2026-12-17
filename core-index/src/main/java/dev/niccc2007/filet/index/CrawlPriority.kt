@@ -19,7 +19,13 @@ import dev.niccc2007.filet.vfs.VPath
  */
 
 /** One directory still to be walked, with the order it was discovered in. */
-data class Pending(val order: Long, val nodeId: Long, val path: VPath)
+data class Pending(
+    val order: Long,
+    val nodeId: Long,
+    val path: VPath,
+    /** Local-directory inode ancestry, used only to stop symlink cycles. */
+    val ancestorInodes: Set<Long> = emptySet(),
+)
 
 /**
  * A query the crawl is currently bending toward.
