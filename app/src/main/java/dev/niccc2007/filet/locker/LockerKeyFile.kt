@@ -93,7 +93,7 @@ object LockerKeyFile {
         require(i.readInt() == MAGIC) { "not a Locker key" }
         when (val version = i.readInt()) {
             1 -> {
-                val rounds = i.readInt().also { require(it in 1..100_000_000) { "Locker key rounds" } }
+                val rounds = i.readInt().also { require(it in 1..MAX_ROUNDS) { "Locker key rounds" } }
                 val salt = bytes(i, 1024)
                 val sealed = bytes(i, 4096)
                 listOf(Slot(Kind.PASSWORD, tied = false, rounds = rounds, salt = salt, sealed = sealed, legacy = true))
@@ -104,7 +104,7 @@ object LockerKeyFile {
                     val kind = Kind.of(i.readUnsignedByte())
                     val flags = i.readUnsignedByte()
                     require(flags and 3.inv() == 0) { "Locker key slot flags" }
-                    val rounds = i.readInt().also { require(it in 0..100_000_000) { "Locker key rounds" } }
+                    val rounds = i.readInt().also { require(it in 0..MAX_ROUNDS) { "Locker key rounds" } }
                     Slot(kind, flags and 1 != 0, rounds, bytes(i, 1024), bytes(i, 4096), legacy = flags and 2 != 0)
                 }
             }

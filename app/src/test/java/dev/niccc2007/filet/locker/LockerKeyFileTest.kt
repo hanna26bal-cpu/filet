@@ -69,7 +69,20 @@ class LockerKeyFileTest {
         assertArrayEquals(key, LockerCrypto.open(w, carried[0].sealed, carried[0].aad()))
     }
 
-    @Test fun `anything that is not a key file says so`() {
+    @Test fun `a key file with an excessive password KDF cost is refused`() {
+        val key = LockerCrypto.newKey()
+        val wrap = LockerCrypto.newKey()
+        val s = slot(
+            LockerKeyFile.Kind.PASSWORD,
+            tied = false,
+            rounds = LockerKeyFile.MAX_ROUNDS + 1,
+            key = key,
+            wrap = wrap,
+        )
+        assertTrue(runCatching { LockerKeyFile.decode(LockerKeyFile.encode(listOf(s))) }.isFailure)
+    }
+
+
         assertTrue(runCatching { LockerKeyFile.decode(ByteArray(8)) }.isFailure)
         assertTrue(runCatching { LockerKeyFile.decode(byteArrayOf(0x46, 0x4c, 0x4b, 0x4b, 0, 0, 0, 9)) }.isFailure)
     }
