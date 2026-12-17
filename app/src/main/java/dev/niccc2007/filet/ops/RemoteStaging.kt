@@ -83,7 +83,13 @@ class RemoteStaging(
         val stableKey = size >= 0L && mtime >= 0L
         val baseKey = keyFor(path, size, mtime)
         folder.mkdirs()
-        val target = File(folder, if (stableKey) baseKey else "$baseKey.${System.nanoTime()}")
+        val uniqueKey = if (stableKey) baseKey else {
+            val ext = path.name.substringAfterLast('.', "")
+            val stamp = System.nanoTime()
+            if (ext.isEmpty()) "$baseKey-$stamp"
+            else "${baseKey.substringBeforeLast('.')}-$stamp.$ext"
+        }
+        val target = File(folder, uniqueKey)
         // Only stable size/time metadata can safely reuse a previous staged copy.
         if (stableKey && target.isFile && target.length() == size) {
             dev.niccc2007.filet.log.FiletLog.d("staging", "already staged: " + target.name)
