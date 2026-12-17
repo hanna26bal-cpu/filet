@@ -8,6 +8,7 @@ import dev.niccc2007.filet.vfs.VNode
 import dev.niccc2007.filet.vfs.VPath
 import dev.niccc2007.filet.vfs.Vfs
 import dev.niccc2007.filet.vfs.provider.LocalProvider
+import dev.niccc2007.filet.vfs.provider.OsStats
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -81,7 +82,7 @@ class IndexSafetyOnDeviceTest {
         val back = File(child, "back")
         val dbDir = File(ctx.cacheDir, "symlink-cycle-db-" + System.nanoTime())
         Os.symlink(root.absolutePath, back.absolutePath)
-        val index = SqliteIndex(ctx, Vfs(listOf(LocalProvider(listOf(root)))), dbDir = dbDir.absolutePath)
+        val index = SqliteIndex(ctx, Vfs(listOf(LocalProvider(listOf(root), stats = OsStats))), dbDir = dbDir.absolutePath)
         try {
             val result = index.crawl(listOf(vpath(root)), budgetMs = 20_000)
             assertTrue(result.complete)
