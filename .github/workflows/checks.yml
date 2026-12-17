@@ -12,21 +12,16 @@ on:
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 # One run per branch. A push on top of a push makes the older run's answer
 # irrelevant, and an Android assemble is several minutes of a shared runner to
 # produce it.
 concurrency:
   group: checks-${{ github.ref }}
   # Cancel superseded runs on a pull request, never on main.
-  #
-  # Cancelling on main saves a few runner minutes and costs the thing the runs are for: a
-  # commit whose run was killed by the next push shows "cancelled" forever, and a history of
-  # cancelled marks is indistinguishable at a glance from a history of failures. It also makes
-  # re-running an old run impossible while anything else is queued on the same branch, which is
-  # exactly when re-running is wanted.
-  #
-  # A pull request is the opposite case: only the newest push to it is interesting, and its
-  # older runs are noise nobody reads.
+  # A main build must finish so its APK artifact is not lost to a later push.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -39,6 +34,17 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
+
+      # A GitHub-hosted Ubuntu runner has Java, but the Android SDK platform,
+      # CMake and NDK are separate packages. Set up the SDK and accept its
+      # licences before Gradle configures the Android and native modules.
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4
+
+      - name: Install Android platform and native build tools
+        run: |
+          sdkmanager --install "platforms;android-37" "cmake;3.22.1"
+          yes | sdkmanager --licenses
 
       - uses: gradle/actions/setup-gradle@v4
 
@@ -61,7 +67,28 @@ jobs:
         run: ./gradlew --no-daemon :core-vfs:test :core-index:test :app:testGithubDebugUnitTest
 
       - name: Assemble both flavours
-        # This now builds the NDK module too - libarchive's RAR readers. The runner has the
-        # NDK, and a green build here is what proves the vendored C tree still compiles for
-        # all four ABIs after any change to it.
+        # The Android Gradle Plugin installs its default NDK automatically after
+        # SDK licences are accepted. The project pins CMake in core-native.
         run: ./gradlew --no-daemon :app:assembleGithubDebug :app:assembleFdroidDebug
+
+      - name: Verify APK outputs and calculate checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          github_apk_dir="app/build/outputs/apk/github/debug"
+          fdroid_apk_dir="app/build/outputs/apk/fdroid/debug"
+          test -n "$(find "$github_apk_dir" -maxdepth 1 -type f -name '*.apk' -print -quit)"
+          test -n "$(find "$fdroid_apk_dir" -maxdepth 1 -type f -name '*.apk' -print -quit)"
+          find "$github_apk_dir" "$fdroid_apk_dir" -maxdepth 1 -type f -name '*.apk' -print0 | sort -z | xargs -0 sha256sum > app/build/outputs/apk/SHA256SUMS.txt
+          cat app/build/outputs/apk/SHA256SUMS.txt
+
+      - name: Upload installable debug APKs
+        uses: actions/upload-artifact@v4
+        with:
+          name: filet-debug-apks-${{ github.sha }}
+          path: |
+            app/build/outputs/apk/github/debug/*.apk
+            app/build/outputs/apk/fdroid/debug/*.apk
+            app/build/outputs/apk/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 14
