@@ -106,9 +106,9 @@ class NearbyServerTest {
         socket.soTimeout = 5_000
         try {
             val request = buildString {
-                append("GET /api/list HTTP/1.1\\r\\n")
-                repeat(65) { append("X-Test-$it: value\\r\\n") }
-                append("\\r\\n")
+                append("GET /api/list HTTP/1.1\r\n")
+                repeat(65) { append("X-Test-$it: value\r\n") }
+                append("\r\n")
             }
             socket.getOutputStream().use { it.write(request.toByteArray(Charsets.US_ASCII)); it.flush() }
             val firstLine = socket.getInputStream().bufferedReader().readLine()
