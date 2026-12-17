@@ -80,9 +80,11 @@ class RemoteStaging(
             sealed -> sealedDirOf!!(path)
             else -> dir()
         }
-        val target = File(folder, keyFor(path, size, mtime))
-        // Already here, and the key guarantees it is a copy of THIS version of the file.
-        if (target.isFile && target.length() == size) {
+        val stableKey = size >= 0L && mtime >= 0L
+        val baseKey = keyFor(path, size, mtime)
+        val target = File(folder, if (stableKey) baseKey else "$baseKey.${System.nanoTime()}")
+        // Only stable size/time metadata can safely reuse a previous staged copy.
+        if (stableKey && target.isFile && target.length() == size) {
             dev.niccc2007.filet.log.FiletLog.d("staging", "already staged: " + target.name)
             return@withContext target
         }
@@ -95,13 +97,12 @@ class RemoteStaging(
 
         // Written beside the target and moved into place, so an interrupted fetch can never be
         // mistaken for a complete copy by the length check above.
-        val part = File(target.absolutePath + ".part")
+        val part = File.createTempFile("stage-", ".part", folder)
         runCatching {
-            part.delete()
+            var done = 0L
             vfs.openRead(path).use { input ->
                 part.outputStream().use { out ->
                     val buf = ByteArray(64 * 1024)
-                    var done = 0L
                     while (true) {
                         currentCoroutineContext().ensureActive()
                         val n = input.read(buf)
@@ -112,7 +113,13 @@ class RemoteStaging(
                     }
                 }
             }
-            if (!part.renameTo(target)) throw java.io.IOException("could not finish the copy")
+            if (size >= 0L && done != size) throw java.io.IOException("remote file size changed while staging")
+            if (stableKey && target.isFile && target.length() == done) {
+                part.delete()
+            } else {
+                if (target.exists() && !target.delete()) throw java.io.IOException("could not replace the old staged copy")
+                if (!part.renameTo(target)) throw java.io.IOException("could not finish the copy")
+            }
         }.onFailure {
             part.delete()
             dev.niccc2007.filet.log.FiletLog.e("staging", "fetch failed for " + path, it)
@@ -180,7 +187,7 @@ class RemoteStaging(
         // Never the copy just made. Bug identified here: oldest first until under the ceiling also
         // took the newest when it alone was over it, so a zip bigger than the ceiling was deleted
         // the moment it arrived and the folder it was about to open was gone.
-        val files = dir().listFiles()?.filter { it.isFile && it != keep }.orEmpty()
+        val files = dir().listFiles()?.filter { it.isFile && it != keep && !it.name.endsWith(".part") }.orEmpty()
         var total = files.sumOf { it.length() } + keep.length()
         if (total <= MAX_BYTES) return
         for (f in files.sortedBy { it.lastModified() }) {
