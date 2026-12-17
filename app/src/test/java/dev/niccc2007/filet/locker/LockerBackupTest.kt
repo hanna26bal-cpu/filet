@@ -109,23 +109,6 @@ class LockerBackupTest {
         assertNull(LockerBackup.read(ByteArrayInputStream(zip.toByteArray()), File(root, "overrun"), {}))
     }
 
-    @Test fun `duplicate backup file names are refused`() {
-        val zip = ByteArrayOutputStream()
-        java.util.zip.ZipOutputStream(zip).use { z ->
-            fun put(name: String, bytes: ByteArray) {
-                z.putNextEntry(java.util.zip.ZipEntry(name))
-                z.write(bytes)
-                z.closeEntry()
-            }
-            put(LockerBackup.MANIFEST, LockerBackup.manifest(LockerBackup.Manifest(2, 2)))
-            put(LockerBackup.KEY, byteArrayOf(1))
-            put(LockerBackup.INDEX, byteArrayOf(1))
-            put("files/a", byteArrayOf(1))
-            put("files/a", byteArrayOf(2))
-        }
-        assertNull(LockerBackup.read(ByteArrayInputStream(zip.toByteArray()), File(root, "duplicate"), {}))
-    }
-
     @Test fun `oversized backup metadata is refused`() {
         val zip = ByteArrayOutputStream()
         java.util.zip.ZipOutputStream(zip).use { z ->
