@@ -83,7 +83,7 @@ not modified by this fork. The original GPL-3.0 license and copyright notices ar
 | Fast-share keys | Keep the full 128-bit random key instead of truncating it to 48 bits. | Code change; key-length regression test pending. |
 | WebDAV default access code | Increase automatically generated codes from 4 characters (~19 bits) to 16 readable characters (~75 bits); user-pinned codes remain unchanged. | Access-code unit test added. |
 | Locker backup import | Bound manifest/key/index/meta reads, cap file count and total bytes, verify the manifest byte total, reject duplicate entries, and check available storage before writing. | Backup-import regression tests added. |
-| Locker KDF import limits | Reject password slots above 2,000,000 PBKDF2 rounds so a crafted backup cannot request an extreme CPU workload. | Key-file boundary test added. |
+| Locker key-file KDF limits | Reject password slots above 2,000,000 PBKDF2 rounds so a crafted key/backup file cannot request an extreme CPU workload. The app's normal 210,000-round slots remain unaffected. | Key-file boundary tests added. |
 | Symlink-cycle protection | Track local device+inode ancestry in the index crawler and live search walker; keep the symlink entry visible without traversing back into an ancestor. Cancellation from VFS roots/stat/list now propagates instead of being treated as an unreadable folder. | Android symlink-cycle regression test added; requires device execution. |
 
 These are fork-maintenance changes, not claims about the upstream author's current code. The original
