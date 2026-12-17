@@ -162,8 +162,8 @@ static struct archive *open_rar(const char *path, const char *passphrase, jlong 
 /** Why reading stopped, in the same wire format as an entry. Caller frees the result. */
 static char *stop_line(const char *why) {
     char line[600];
-    int n = snprintf(line, sizeof(line), "!\\t0\\t0\\t-\\t%s",
-                     (why != NULL && why[0] != '\\0') ? why : "unreadable");
+    int n = snprintf(line, sizeof(line), "!\t0\t0\t-\t%s",
+                     (why != NULL && why[0] != '\0') ? why : "unreadable");
     if (n < 0) return NULL;
     size_t len = strnlen(line, sizeof(line));
     char *out = (char *) malloc(len + 1);
@@ -178,7 +178,7 @@ static char *describe(struct archive_entry *entry, int damaged) {
     if (name == NULL) return NULL;
 
     char header[96];
-    int written = snprintf(header, sizeof(header), "%d\\t%lld\\t%lld\\t%s\\t",
+    int written = snprintf(header, sizeof(header), "%d\t%lld\t%lld\t%s\t",
                            archive_entry_filetype(entry) == AE_IFDIR ? 1 : 0,
                            (long long) archive_entry_size(entry),
                            (long long) archive_entry_mtime(entry),
@@ -243,7 +243,7 @@ Java_dev_niccc2007_filet_vfs_provider_RarNative_nativeList(
 
     struct archive_entry *entry;
     char stopped[512];
-    stopped[0] = '\\0';
+    stopped[0] = '\0';
     unsigned retries = 0;
     for (;;) {
         if (count >= MAX_ENTRIES) {
@@ -292,7 +292,7 @@ Java_dev_niccc2007_filet_vfs_provider_RarNative_nativeList(
     }
     archive_read_free(a);
 
-    char *stop = stopped[0] != '\\0' ? stop_line(stopped) : NULL;
+    char *stop = stopped[0] != '\0' ? stop_line(stopped) : NULL;
     size_t array_count = count + (stop != NULL ? 1 : 0);
     jobjectArray out = (*env)->NewObjectArray(env, (jsize) array_count, string_class, NULL);
     if (out != NULL) {
