@@ -74,6 +74,7 @@ not modified by this fork. The original GPL-3.0 license and copyright notices ar
 | Extracted file facts | Replace all fact kinds owned by an extractor atomically, including successful empty results. Failed extraction preserves old facts and marks the file and parent for retry. Cancellation is propagated. | Android instrumentation tests added; requires on-device execution. |
 | APK DEX metadata | Bound each DEX entry to 32 MiB and total DEX input to 64 MiB; oversized or malformed entries are skipped without unbounded reads. | JVM boundary tests added. |
 | Duplicate detection | Confirm hash matches with a byte-for-byte stream comparison before reporting duplicates. | JVM stream-comparison tests added. |
+| Empty archive indexing | Treat a valid archive with zero files as a successful empty listing, not as an unreadable archive that is retried forever. | JVM archive-provider regression test added. |
 
 These are fork-maintenance changes, not claims about the upstream author's current code. The original
 feature descriptions and creator credits below remain those of the upstream project.

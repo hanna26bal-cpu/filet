@@ -1,6 +1,7 @@
 package dev.niccc2007.filet.vfs
 
 import dev.niccc2007.filet.vfs.provider.ArchiveProvider
+import dev.niccc2007.filet.vfs.provider.ArchiveMembers
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -48,6 +49,15 @@ class ArchiveProviderTest {
     @After fun tearDown() { tmp.deleteRecursively() }
 
     private fun root() = ArchiveProvider.mount(zip.absolutePath.replace(File.separatorChar, '/'))
+
+    @Test fun an_empty_archive_is_a_valid_empty_member_listing() {
+        val empty = File(tmp, "empty.zip")
+        ZipOutputStream(empty.outputStream()).use { }
+        val listing = ArchiveMembers.of(empty.absolutePath)
+        assertNotNull("a valid empty archive is not a read failure", listing)
+        assertTrue(listing!!.names.isEmpty())
+        assertFalse(listing.truncated)
+    }
 
     @Test fun lists_top_level_including_implicit_directories() = runTest {
         val names = vfs.list(root()).map { it.name }.sorted()

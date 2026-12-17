@@ -746,7 +746,7 @@ object ArchiveMembers {
         }
         val all = runCatching { reader.members() }.getOrNull() ?: return null
         val names = all.asSequence().filterNot { it.isDir }.map { it.name }.take(max).toList()
-        if (names.isEmpty()) return null
+        // An empty but valid archive is a successful empty listing, not a read failure.
         return Listing(names, truncated = all.count { !it.isDir } > names.size)
     }
 }
