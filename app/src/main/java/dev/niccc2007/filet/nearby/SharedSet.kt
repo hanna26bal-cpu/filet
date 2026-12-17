@@ -347,7 +347,7 @@ class SharedSet(
     fun fastShare(nodes: List<VNode>, expires: Long): FastShare {
         val now = System.currentTimeMillis()
         val items = nodes.map { SharedEntry(newToken(), it.path, it.name, now, linked = true, expires = expires) }
-        val f = FastShare(newToken().take(12), items.map { it.token }, now, expires, oneFolder = nodes.size == 1 && nodes[0].isDir, items = items)
+        val f = FastShare(newToken(), items.map { it.token }, now, expires, oneFolder = nodes.size == 1 && nodes[0].isDir, items = items)
         _fast.value = _fast.value.filterNot { it.isExpired(now) } + f
         liveKeys += f.key
         saveFast()
