@@ -87,6 +87,27 @@ class LocalProviderTest {
         assertNotNull(vfs.stat(p("a.txt")))   // and the source survives
     }
 
+    @Test fun recursive_delete_handles_deep_directory_trees_iteratively() = runTest {
+        var deepest = File(tmp, "deep")
+        assertTrue(deepest.mkdir())
+        repeat(1_200) {
+            deepest = File(deepest, "d")
+            assertTrue("could not create level $it", deepest.mkdir())
+        }
+        vfs.delete(p("deep"), recursive = true)
+        assertNull(vfs.stat(p("deep")))
+    }
+
+    @Test fun recursive_delete_removes_a_directory_symlink_without_deleting_its_target() = runTest {
+        val target = File(tmp, "target").apply { mkdirs() }
+        val keep = File(target, "keep.txt").apply { writeText("keep") }
+        val link = File(tmp, "link")
+        java.nio.file.Files.createSymbolicLink(link.toPath(), target.toPath())
+        vfs.delete(p("link"), recursive = true)
+        assertFalse(link.exists())
+        assertTrue(keep.isFile)
+    }
+
     @Test fun delete_refuses_a_non_empty_directory_without_recursive() = runTest {
         vfs.create(p("d"), isDir = true)
         vfs.create(p("d/x.txt"), isDir = false)

@@ -89,6 +89,7 @@ not modified by this fork. The original GPL-3.0 license and copyright notices ar
 | Archive compression traversal | Replace recursive folder collection with an iterative depth-first walk; preserve empty folders and stop following a local directory symlink when its device+inode is already in the ancestor chain. | Code review change; dedicated compression symlink test still pending. |
 | Local preview copy | Enforce the 256 MiB limit against actual bytes (including unknown/incorrect reported sizes), propagate cancellation, use unique temporary files, and remove incomplete parts on failure. | Code review change; dedicated LocalCopy test still pending. |
 | Remote staging cache | Use unique per-copy temporary files, avoid reusing cache entries when size/time metadata is unknown, verify known file size after reading, and exclude active `.part` files from eviction. | Code review change; dedicated concurrent-stage test still pending. |
+| Local recursive deletion | Use iterative post-order traversal to avoid deep-tree stack overflow, while deleting directory symlinks without traversing their targets. | JVM regression tests added for deep trees and symlink safety. |
 
 These are fork-maintenance changes, not claims about the upstream author's current code. The original
 feature descriptions and creator credits below remain those of the upstream project.

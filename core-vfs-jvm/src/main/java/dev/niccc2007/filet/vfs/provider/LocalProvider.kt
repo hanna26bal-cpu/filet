@@ -361,24 +361,52 @@ class LocalProvider(
      * has the flag cleared and is tried again, since deleting it is what was asked.
      */
     private fun File.deleteRecursivelyOrThrow(path: VPath) {
-        if (isDirectory && !java.nio.file.Files.isSymbolicLink(toPath())) {
-            listFiles()?.forEach { it.deleteRecursivelyOrThrow(path) }
+        data class Frame(
+            val file: File,
+            var opened: Boolean = false,
+            var children: Array<File>? = null,
+            var next: Int = 0,
+        )
+
+        fun deleteOne(file: File) {
+            try {
+                java.nio.file.Files.deleteIfExists(file.toPath())
+            } catch (e: java.nio.file.AccessDeniedException) {
+                if (File.separatorChar == '\\' && file.clearReadOnly()) {
+                    try {
+                        java.nio.file.Files.deleteIfExists(file.toPath())
+                        return
+                    } catch (again: java.io.IOException) {
+                        throw VfsException.AccessDenied(path, DeleteRefused.of(file, again))
+                    }
+                }
+                throw VfsException.AccessDenied(path, DeleteRefused.of(file, e))
+            } catch (e: java.nio.file.DirectoryNotEmptyException) {
+                throw VfsException.AccessDenied(path, DeleteRefused.of(file, e))
+            } catch (e: java.io.IOException) {
+                throw VfsException.AccessDenied(path, DeleteRefused.of(file, e))
+            }
         }
-        try {
-            java.nio.file.Files.deleteIfExists(toPath())
-        } catch (e: java.nio.file.AccessDeniedException) {
-            if (File.separatorChar == '\\' && clearReadOnly()) {
-                try {
-                    java.nio.file.Files.deleteIfExists(toPath()); return
-                } catch (again: java.io.IOException) {
-                    throw VfsException.AccessDenied(path, DeleteRefused.of(this, again))
+
+        // Explicit post-order traversal avoids stack overflow on very deep folder trees.
+        // A directory symlink is deleted as a link; its target is never traversed.
+        val stack = java.util.ArrayDeque<Frame>()
+        stack.addLast(Frame(this))
+        while (stack.isNotEmpty()) {
+            val frame = stack.peekLast()
+            if (!frame.opened) {
+                frame.opened = true
+                if (frame.file.isDirectory && !java.nio.file.Files.isSymbolicLink(frame.file.toPath())) {
+                    frame.children = frame.file.listFiles()
                 }
             }
-            throw VfsException.AccessDenied(path, DeleteRefused.of(this, e))
-        } catch (e: java.nio.file.DirectoryNotEmptyException) {
-            throw VfsException.AccessDenied(path, DeleteRefused.of(this, e))
-        } catch (e: java.io.IOException) {
-            throw VfsException.AccessDenied(path, DeleteRefused.of(this, e))
+            val children = frame.children
+            if (children != null && frame.next < children.size) {
+                stack.addLast(Frame(children[frame.next++]))
+            } else {
+                deleteOne(frame.file)
+                stack.removeLast()
+            }
         }
     }
 
