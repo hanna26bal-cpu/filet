@@ -70,6 +70,8 @@ object LockerBackup {
 
     /** Writes the backup to [out]. [onFile] is told after each sealed file. */
     internal fun write(out: OutputStream, key: ByteArray, index: ByteArray, files: List<File>, meta: ByteArray? = null, onFile: (Int) -> Unit) {
+        val totalBytes = files.sumOf { it.length() }
+        require(files.size <= MAX_FILES && totalBytes <= MAX_TOTAL_BYTES) { "Locker backup exceeds the supported size limits" }
         ZipOutputStream(out.buffered(1 shl 16)).use { z ->
             z.setLevel(0)
             fun put(name: String, bytes: ByteArray) {
@@ -126,17 +128,17 @@ object LockerBackup {
                     KEY -> {
                         if (sawKey) return null
                         sawKey = true
-                        key = readBounded(z, MAX_KEY_BYTES) ?: return null
+                        key = readBounded(z, MAX_KEY_BYTES)?.takeIf { it.isNotEmpty() } ?: return null
                     }
                     INDEX -> {
                         if (sawIndex) return null
                         sawIndex = true
-                        index = readBounded(z, MAX_INDEX_BYTES) ?: return null
+                        index = readBounded(z, MAX_INDEX_BYTES)?.takeIf { it.isNotEmpty() } ?: return null
                     }
                     META -> {
                         if (sawMeta) return null
                         sawMeta = true
-                        meta = readBounded(z, MAX_META_BYTES) ?: return null
+                        meta = readBounded(z, MAX_META_BYTES)?.takeIf { it.isNotEmpty() } ?: return null
                     }
                     else -> {
                         val name = safeName(e.name) ?: return null
@@ -156,7 +158,12 @@ object LockerBackup {
         }
         val m = manifest ?: return null
         if (count != m.files || totalBytes != m.bytes) return null
-        return Unpacked(m, key ?: return null, index ?: return null, count, meta)
+        val unpackedKey = key ?: return null
+        val unpackedIndex = index ?: return null
+        val available = into.parentFile?.usableSpace ?: 0L
+        val required = m.bytes + unpackedKey.size.toLong() + unpackedIndex.size.toLong() + (meta?.size?.toLong() ?: 0L)
+        if (available > 0L && required > available) return null
+        return Unpacked(m, unpackedKey, unpackedIndex, count, meta)
     }
 
     /** Bounded metadata read; null means the entry exceeded its format limit. */
