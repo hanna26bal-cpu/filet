@@ -252,69 +252,100 @@ class Vfs(providers: List<FileSystemProvider>) {
     private suspend fun copyNode(src: VNode, dest: VPath, counter: ByteCounter): VNode {
         currentCoroutineContext().ensureActive()
         if (stat(dest) != null) throw VfsException.AlreadyExists(dest)
+        if (!src.isDir) return copyFileNode(src, dest, counter)
 
-        if (!src.isDir) {
-            // The bytes move on the IO dispatcher, not on whoever asked.
-            //
-            // A provider declaring `withContext(Dispatchers.IO)` on `openWrite` moves only the
-            // stream's CONSTRUCTION. Every `write` after it, and the `close` that ends it, run on
-            // the calling coroutine - which for a drag or a paste is `viewModelScope`, the main
-            // thread. Local files tolerate that; a socket does not, so Android throws
-            // `NetworkOnMainThreadException` on the first byte and a copy to a mounted share
-            // fails while the same copy between two local folders succeeds.
-            //
-            // It belongs here rather than in each provider because this is the one place that
-            // holds both streams, and a rule kept in one place cannot be half-applied.
-            return withContext(Dispatchers.IO) {
-                val start = counter.mark()
-                val key = WriteResume.newKey()
-                var tries = 0
-                var stuck = 0
-                // Whether the other side keeps what a cut try sent: unknown until a try after one
-                // that moved bytes asks it. A side that does not (any server but Filet's own) is
-                // not given the extra tries, which for it would be whole files sent again.
-                var keeps: Boolean? = null
-                var lastMoved = false
-                while (true) {
-                    tries++
-                    val before = counter.mark()
-                    val attempt = Attempt()
-                    try {
-                        writeFile(src, dest, counter, WriteResume(key, ask = tries > 1), attempt)
-                        break
-                    } catch (e: Throwable) {
-                        // A try that moved the file forward on a side that keeps what it got does
-                        // not count against the tries: a long copy over a Wi-Fi link that drops
-                        // every few minutes still finishes, a few hundred megabytes at a time.
-                        val moved = counter.mark() > before + attempt.from
-                        if (tries > 1 && lastMoved && attempt.out != null) keeps = attempt.from > 0
-                        val kept = attempt.out is Resumable && moved && keeps != false
-                        lastMoved = moved
-                        stuck = if (kept) 0 else stuck + 1
-                        counter.rewind(start)
-                        val next = if (tries >= COPY_TRIES_MAX) RetryRule.Next.GiveUp
-                            else RetryRule.next(stuck.coerceAtLeast(1), e, COPY_TRIES)
-                        val again = next is RetryRule.Next.Again
-                        // Nothing of a failed file is left behind: dest did not exist when this
-                        // began (checked above), so whatever is there now is this copy's cut-off
-                        // part. A cancel cleans up too, which is why this is not cancellable.
-                        withContext(NonCancellable) {
-                            if (!again) (attempt.out as? Resumable)?.let { r -> runCatching { r.discard() } }
-                            runCatching { if (stat(dest) != null) delete(dest) }
-                        }
-                        if (next !is RetryRule.Next.Again) throw e
-                        delay(next.afterMs)
-                    }
-                }
-                stat(dest) ?: throw VfsException.Io(dest, IllegalStateException("vanished after copy"))
+        val root = create(dest, isDir = true)
+        data class Frame(
+            val src: VNode,
+            val dest: VPath,
+            val ancestors: Set<Pair<Long, Long>>,
+            var children: List<VNode>? = null,
+            var next: Int = 0,
+        )
+        val rootIdentity = inodeIdentity(src)
+        val rootAncestors = rootIdentity?.let(::setOf) ?: emptySet()
+        val stack = java.util.ArrayDeque<Frame>()
+        stack.addLast(Frame(src, dest, rootAncestors))
+
+        // Iterative depth-first copy: no recursive stack growth on deeply nested trees.
+        // Directory symlinks back to an ancestor are created as empty directories, not followed.
+        while (stack.isNotEmpty()) {
+            currentCoroutineContext().ensureActive()
+            val frame = stack.peekLast()
+            if (frame.children == null) frame.children = list(frame.src.path)
+            val children = frame.children.orEmpty()
+            if (frame.next >= children.size) {
+                stack.removeLast()
+                continue
+            }
+
+            val child = children[frame.next++]
+            val childDest = frame.dest.child(child.name)
+            if (child.isDir) {
+                create(childDest, isDir = true)
+                val identity = inodeIdentity(child)
+                if (identity != null && identity in frame.ancestors) continue
+                val ancestors = identity?.let { frame.ancestors + it } ?: frame.ancestors
+                stack.addLast(Frame(child, childDest, ancestors))
+            } else {
+                copyFileNode(child, childDest, counter)
             }
         }
+        return root
+    }
 
-        val node = create(dest, isDir = true)
-        for (child in list(src.path)) {
-            copyNode(child, dest.child(child.name), counter)
+    /** Device+inode identity is only available for local paths with stat support. */
+    private fun inodeIdentity(node: VNode): Pair<Long, Long>? =
+        if (node.path.scheme == "local" && node.device != 0L && node.inode > 0L) {
+            node.device to node.inode
+        } else null
+
+    private suspend fun copyFileNode(src: VNode, dest: VPath, counter: ByteCounter): VNode {
+        currentCoroutineContext().ensureActive()
+        if (stat(dest) != null) throw VfsException.AlreadyExists(dest)
+        return withContext(Dispatchers.IO) {
+            val start = counter.mark()
+            val key = WriteResume.newKey()
+            var tries = 0
+            var stuck = 0
+            // Whether the other side keeps what a cut try sent: unknown until a try after one
+            // that moved bytes asks it. A side that does not (any server but Filet's own) is
+            // not given the extra tries, which for it would be whole files sent again.
+            var keeps: Boolean? = null
+            var lastMoved = false
+            while (true) {
+                tries++
+                val before = counter.mark()
+                val attempt = Attempt()
+                try {
+                    writeFile(src, dest, counter, WriteResume(key, ask = tries > 1), attempt)
+                    break
+                } catch (e: Throwable) {
+                    // A try that moved the file forward on a side that keeps what it got does
+                    // not count against the tries: a long copy over a Wi-Fi link that drops
+                    // every few minutes still finishes, a few hundred megabytes at a time.
+                    val moved = counter.mark() > before + attempt.from
+                    if (tries > 1 && lastMoved && attempt.out != null) keeps = attempt.from > 0
+                    val kept = attempt.out is Resumable && moved && keeps != false
+                    lastMoved = moved
+                    stuck = if (kept) 0 else stuck + 1
+                    counter.rewind(start)
+                    val next = if (tries >= COPY_TRIES_MAX) RetryRule.Next.GiveUp
+                        else RetryRule.next(stuck.coerceAtLeast(1), e, COPY_TRIES)
+                    val again = next is RetryRule.Next.Again
+                    // Nothing of a failed file is left behind: dest did not exist when this
+                    // began (checked above), so whatever is there now is this copy's cut-off
+                    // part. A cancel cleans up too, which is why this is not cancellable.
+                    withContext(NonCancellable) {
+                        if (!again) (attempt.out as? Resumable)?.let { r -> runCatching { r.discard() } }
+                        runCatching { if (stat(dest) != null) delete(dest) }
+                    }
+                    if (next !is RetryRule.Next.Again) throw e
+                    delay(next.afterMs)
+                }
+            }
+            stat(dest) ?: throw VfsException.Io(dest, IllegalStateException("vanished after copy"))
         }
-        return node
     }
 
     /**

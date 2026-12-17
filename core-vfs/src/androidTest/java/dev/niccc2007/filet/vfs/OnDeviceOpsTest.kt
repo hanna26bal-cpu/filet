@@ -1,11 +1,17 @@
 package dev.niccc2007.filet.vfs
 
+import android.system.Os
+
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import dev.niccc2007.filet.vfs.provider.AndroidStorage
+import dev.niccc2007.filet.vfs.provider.LocalProvider
+import dev.niccc2007.filet.vfs.provider.OsStats
 import kotlinx.coroutines.runBlocking
+import java.io.File
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -81,6 +87,26 @@ class OnDeviceOpsTest {
         // recursive delete
         vfs.delete(dest, recursive = true)
         assertNull(vfs.stat(dest))
+    } }
+
+    @Test fun copy_of_a_directory_symlink_back_to_an_ancestor_does_not_recurse() { runBlocking {
+        val ctx = InstrumentationRegistry.getInstrumentation().targetContext
+        val root = File(ctx.cacheDir, "copy-cycle-" + System.nanoTime()).apply { mkdirs() }
+        val source = File(root, "source").apply { mkdirs() }
+        val child = File(source, "child").apply { mkdirs() }
+        val back = File(child, "back")
+        val dest = File(root, "dest").apply { mkdirs() }
+        Os.symlink(source.absolutePath, back.absolutePath)
+        val local = Vfs(listOf(LocalProvider(listOf(root), stats = OsStats)))
+        try {
+            local.copy(VPath.of("local", source.absolutePath), VPath.of("local", dest.absolutePath))
+            val copiedBack = File(dest, "source/child/back")
+            assertTrue(copiedBack.isDirectory)
+            assertFalse(File(copiedBack, "child").exists())
+        } finally {
+            back.delete()
+            root.deleteRecursively()
+        }
     } }
 
     @Test fun copy_of_a_directory_tree_survives_real_io() { runBlocking {
