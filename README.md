@@ -80,7 +80,7 @@ not modified by this fork. The original GPL-3.0 license and copyright notices ar
 | RAR JNI listing | Keep entry text in native memory and create/release each JNI local reference while filling the Java array, avoiding local-reference-table exhaustion on large RARs. Repeated libarchive retries are bounded. | Native build and large-RAR fixture test pending. |
 | Paired-peer HTTP authentication | Do not trust the publicly announced mDNS name as a credential; require a request-bound HMAC, short timestamp window, and one-use nonce. | Android LAN-server regression test added; requires on-device execution. |
 | LAN HTTP parser limits | Bound each request line, total header bytes, and header count to prevent oversized-header resource exhaustion. | Android socket regression test added; requires on-device execution. |
-| Fast-share keys | Keep the full 192-bit random key instead of truncating it to 48 bits. | Code change; key-length regression test pending. |
+| Fast-share keys | Keep the full 128-bit random key instead of truncating it to 48 bits. | Code change; key-length regression test pending. |
 | WebDAV default access code | Increase automatically generated codes from 4 characters (~19 bits) to 16 readable characters (~75 bits); user-pinned codes remain unchanged. | Access-code unit test added. |
 | Locker backup import | Bound manifest/key/index/meta reads, cap file count and total bytes, verify the manifest byte total, reject duplicate entries, and check available storage before writing. | Backup-import regression tests added. |
 | Locker KDF import limits | Reject password slots above 2,000,000 PBKDF2 rounds so a crafted backup cannot request an extreme CPU workload. | Key-file boundary test added. |
@@ -90,8 +90,11 @@ These are fork-maintenance changes, not claims about the upstream author's curre
 feature descriptions and creator credits below remain those of the upstream project.
 
 **Compatibility note:** the fork now rejects paired-peer HTTP requests authenticated only by the
-public mDNS service name. Paired clients must use the request-bound HMAC headers documented by
-the fork's `PeerRequestAuth` implementation.
+public mDNS service name. Paired clients must send `X-Filet-Peer`, `X-Filet-Time` (Unix
+milliseconds), `X-Filet-Nonce` (16 random bytes as 32 hex characters), and `X-Filet-Proof`.
+The proof is HMAC-SHA256 using the shared pairing token over
+`UPPERCASE_METHOD\nREQUEST_TARGET\nTIMESTAMP\nNONCE`; it is accepted only within 30 seconds
+and each nonce can be used once. Older clients that send only the peer name must be updated.
 
 ---
 
