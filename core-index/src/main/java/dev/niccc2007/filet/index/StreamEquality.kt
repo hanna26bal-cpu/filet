@@ -1,12 +1,15 @@
 package dev.niccc2007.filet.index
 
 import java.io.InputStream
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 
 /** Compare complete streams without assuming that reads return matching chunk sizes. */
-internal fun identicalStreams(left: InputStream, right: InputStream): Boolean {
+internal suspend fun identicalStreams(left: InputStream, right: InputStream): Boolean {
     val a = ByteArray(64 * 1024)
     val b = ByteArray(64 * 1024)
     while (true) {
+        currentCoroutineContext().ensureActive()
         val na = readChunk(left, a)
         val nb = readChunk(right, b)
         if (na != nb) return false

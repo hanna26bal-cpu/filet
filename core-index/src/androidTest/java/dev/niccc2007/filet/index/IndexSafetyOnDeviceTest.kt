@@ -26,7 +26,10 @@ class IndexSafetyOnDeviceTest {
         val legacy = ctx.getDatabasePath(IndexDb.NAME)
         legacy.parentFile?.mkdirs()
         listOf("", "-wal", "-shm").forEach { File(legacy.absolutePath + it).delete() }
-        val targetDir = File(ctx.cacheDir, "migration-" + System.nanoTime())
+        val targetDir = File(ctx.cacheDir, "migration-" + System.nanoTime()).apply {
+            mkdirs()
+            File(this, IndexDb.NAME).writeText("interrupted partial copy")
+        }
 
         val original = IndexDb.open(ctx)
         original.db.execSQL(
@@ -43,6 +46,10 @@ class IndexSafetyOnDeviceTest {
             ).use { if (it.moveToFirst()) it.getString(0) else null }
             assertEquals("preserved", value)
             assertFalse("old database is retired only after validation", legacy.exists())
+            assertTrue(
+                "the interrupted target is retained separately for diagnosis",
+                targetDir.listFiles().orEmpty().any { it.name.contains(".incomplete-") },
+            )
             val foreignKeys = migrated.db.rawQuery("PRAGMA foreign_keys", null).use {
                 assertTrue(it.moveToFirst())
                 it.getInt(0)
@@ -84,6 +91,7 @@ class IndexSafetyOnDeviceTest {
             extractor.answer = emptyMap()
             file.writeText("second-content")
             file.setLastModified(file.lastModified() + 5_000)
+            File(root, "directory-change.marker").writeText("changed")
             root.setLastModified(root.lastModified() + 10_000)
             index.crawl(listOf(vpath(root)), budgetMs = 20_000)
 

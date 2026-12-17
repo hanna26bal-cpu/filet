@@ -21,7 +21,10 @@ internal fun readBounded(input: InputStream, maxBytes: Int): ByteArray? {
     val buffer = ByteArray(16 * 1024)
     var total = 0
     while (true) {
-        val count = input.read(buffer)
+        // Read no more than the remaining allowance plus one sentinel byte.
+        val remaining = maxBytes - total
+        val request = minOf(buffer.size.toLong(), remaining.toLong() + 1L).toInt()
+        val count = input.read(buffer, 0, request)
         if (count < 0) return output.toByteArray()
         if (count == 0) {
             val one = input.read()
@@ -31,7 +34,7 @@ internal fun readBounded(input: InputStream, maxBytes: Int): ByteArray? {
             total++
             continue
         }
-        if (count > maxBytes - total) return null
+        if (count > remaining) return null
         output.write(buffer, 0, count)
         total += count
     }
