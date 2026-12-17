@@ -451,7 +451,7 @@ class NearbyHttpServer(
         val token = PairedPeers.tokenFor(context, peer)?.takeIf { it.isNotBlank() } ?: return false
         val timestamp = headers["x-filet-time"]?.toLongOrNull() ?: return false
         val nonce = headers["x-filet-nonce"] ?: return false
-        val supplied = headers["x-filet-proof"] ?: return false
+        val supplied = headers["x-filet-proof"]?.takeIf { it.length == 64 } ?: return false
         val now = System.currentTimeMillis()
         if (timestamp < now - PEER_PROOF_WINDOW_MS || timestamp > now + PEER_PROOF_WINDOW_MS) return false
         if (!PEER_NONCE.matches(nonce)) return false
