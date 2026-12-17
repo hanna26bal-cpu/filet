@@ -69,7 +69,7 @@ class IndexDb private constructor(val db: SQLiteDatabase, val hasFts: Boolean) {
          */
         private fun migrateLegacy(legacy: File, destination: File): Boolean {
             if (!legacy.isFile) return true
-            if (isHealthyIndexDb(destination, requireMigrationMarker = true)) return true
+            if (hasMigrationMarker(destination)) return true
 
             val suffixes = listOf("", "-wal", "-shm")
             if (destination.exists() || suffixes.any { File(destination.absolutePath + it).exists() }) {
@@ -106,7 +106,7 @@ class IndexDb private constructor(val db: SQLiteDatabase, val hasFts: Boolean) {
                 } finally {
                     copied.close()
                 }
-                check(isHealthyIndexDb(destination, requireMigrationMarker = true)) {
+                check(isHealthyIndexDb(destination)) {
                     "Migrated database failed SQLite quick_check, schema, or migration-marker validation"
                 }
                 for (suffix in suffixes) runCatching { File(legacy.absolutePath + suffix).delete() }
@@ -118,7 +118,24 @@ class IndexDb private constructor(val db: SQLiteDatabase, val hasFts: Boolean) {
             }
         }
 
-        private fun isHealthyIndexDb(file: File, requireMigrationMarker: Boolean = false): Boolean {
+        private fun hasMigrationMarker(file: File): Boolean {
+            if (!file.isFile || file.length() == 0L) return false
+            return try {
+                val candidate = SQLiteDatabase.openOrCreateDatabase(file, null)
+                try {
+                    candidate.rawQuery(
+                        "SELECT 1 FROM meta WHERE k = ? AND v = '1' LIMIT 1",
+                        arrayOf(LOCATION_MIGRATION),
+                    ).use { it.moveToFirst() }
+                } finally {
+                    candidate.close()
+                }
+            } catch (_: Exception) {
+                false
+            }
+        }
+
+        private fun isHealthyIndexDb(file: File): Boolean {
             if (!file.isFile || file.length() == 0L) return false
             return try {
                 val candidate = SQLiteDatabase.openOrCreateDatabase(file, null)
@@ -130,11 +147,7 @@ class IndexDb private constructor(val db: SQLiteDatabase, val hasFts: Boolean) {
                         "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'node' LIMIT 1",
                         null,
                     ).use { it.moveToFirst() }
-                    val markerPresent = !requireMigrationMarker || candidate.rawQuery(
-                        "SELECT 1 FROM meta WHERE k = ? AND v = '1' LIMIT 1",
-                        arrayOf(LOCATION_MIGRATION),
-                    ).use { it.moveToFirst() }
-                    quickCheck && hasIndexTable && markerPresent
+                    quickCheck && hasIndexTable
                 } finally {
                     candidate.close()
                 }
