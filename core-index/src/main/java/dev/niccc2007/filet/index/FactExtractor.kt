@@ -33,8 +33,9 @@ interface FactExtractor {
      *   knows: `pkg`, `label`, `perm`, `class`, `entry`, `member`, `tag`. An empty map is a
      *   perfectly good answer for a file that turned out to have nothing to say.
      *
-     * Failures are the extractor's to swallow: a corrupt archive is a fact about that file,
-     * not a reason to abandon a crawl.
+     * Return an empty map only when parsing completed successfully and no facts exist for the
+     * declared kinds. Throw when parsing could not complete; the crawler preserves old facts and
+     * schedules the file for retry.
      */
     suspend fun facts(node: VNode): Map<String, List<String>>
 }

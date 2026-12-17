@@ -44,13 +44,13 @@ class IndexDb private constructor(val db: SQLiteDatabase, val hasFts: Boolean) {
             val file = if (inDir == null) legacy else File(inDir, NAME)
             file.parentFile?.mkdirs()
 
-            // Copy first, validate the destination, and only then retire the source.
-            // A failed sidecar copy must never strand the only known-good database.
-            if (inDir != null && legacy.absolutePath != file.absolutePath) {
-                migrateLegacy(legacy, file)
-            }
+            // Recover from a process interrupted during migration. If copying still fails,
+            // use the intact legacy path for this session rather than opening an empty target.
+            val databaseFile = if (inDir != null && legacy.absolutePath != file.absolutePath &&
+                !migrateLegacy(legacy, file)
+            ) legacy else file
 
-            val db = openOrRebuild(file)
+            val db = openOrRebuild(databaseFile)
             // Every pragma goes through rawQuery, not execSQL. Several of them - journal_mode
             // and mmap_size among them - RETURN a row with the value they settled on, and
             // execSQL refuses any statement that produces data. Using execSQL here is what
@@ -63,13 +63,31 @@ class IndexDb private constructor(val db: SQLiteDatabase, val hasFts: Boolean) {
         }
 
         /**
-         * Carry a legacy database without deleting the only known-good copy first.
-         * Copy every existing sidecar, validate the destination, then retire the source.
+         * Copy a legacy database without deleting the only known-good copy first.
+         * False tells the caller to keep using the original path for this session.
          */
-        private fun migrateLegacy(legacy: File, destination: File) {
-            if (!legacy.isFile || destination.exists()) return
-            destination.parentFile?.mkdirs()
+        private fun migrateLegacy(legacy: File, destination: File): Boolean {
+            if (!legacy.isFile) return true
+            if (isHealthyIndexDb(destination)) return true
+
             val suffixes = listOf("", "-wal", "-shm")
+            if (destination.exists() || suffixes.any { File(destination.absolutePath + it).exists() }) {
+                val stamp = System.currentTimeMillis()
+                val movedAside = ArrayList<Pair<File, File>>()
+                for (suffix in suffixes) {
+                    val old = File(destination.absolutePath + suffix)
+                    if (!old.exists()) continue
+                    val aside = File(destination.absolutePath + ".incomplete-" + stamp + suffix)
+                    if (!old.renameTo(aside)) {
+                        movedAside.asReversed().forEach { (from, to) -> runCatching { to.renameTo(from) } }
+                        android.util.Log.w("FiletIndexDb", "Could not quarantine an incomplete migration target.")
+                        return false
+                    }
+                    movedAside += old to aside
+                }
+            }
+
+            destination.parentFile?.mkdirs()
             try {
                 for (suffix in suffixes) {
                     val source = File(legacy.absolutePath + suffix)
@@ -78,20 +96,36 @@ class IndexDb private constructor(val db: SQLiteDatabase, val hasFts: Boolean) {
                     source.copyTo(target, overwrite = false)
                     check(target.length() == source.length()) { "Incomplete database migration copy: $suffix" }
                 }
-                val staged = SQLiteDatabase.openOrCreateDatabase(destination, null)
-                try {
-                    val healthy = staged.rawQuery("PRAGMA quick_check", null).use { cursor ->
-                        cursor.moveToFirst() && cursor.getString(0).equals("ok", ignoreCase = true)
-                    }
-                    check(healthy) { "Migrated database failed SQLite quick_check" }
-                } finally {
-                    staged.close()
+                check(isHealthyIndexDb(destination)) {
+                    "Migrated database failed SQLite quick_check or index-schema validation"
                 }
-                // A failed deletion leaves a harmless old copy; it is never worth risking data.
                 for (suffix in suffixes) runCatching { File(legacy.absolutePath + suffix).delete() }
+                return true
             } catch (failure: Exception) {
                 for (suffix in suffixes) runCatching { File(destination.absolutePath + suffix).delete() }
                 android.util.Log.w("FiletIndexDb", "Legacy database migration failed; original retained.", failure)
+                return false
+            }
+        }
+
+        private fun isHealthyIndexDb(file: File): Boolean {
+            if (!file.isFile || file.length() == 0L) return false
+            return try {
+                val candidate = SQLiteDatabase.openOrCreateDatabase(file, null)
+                try {
+                    val quickCheck = candidate.rawQuery("PRAGMA quick_check", null).use { cursor ->
+                        cursor.moveToFirst() && cursor.getString(0).equals("ok", ignoreCase = true)
+                    }
+                    val hasIndexTable = candidate.rawQuery(
+                        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'node' LIMIT 1",
+                        null,
+                    ).use { it.moveToFirst() }
+                    quickCheck && hasIndexTable
+                } finally {
+                    candidate.close()
+                }
+            } catch (_: Exception) {
+                false
             }
         }
 

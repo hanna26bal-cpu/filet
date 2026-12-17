@@ -6,6 +6,7 @@ import dev.niccc2007.filet.vfs.provider.ArchiveMembers
 import dev.niccc2007.filet.vfs.provider.Archives
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.IOException
 
 /**
  * Every member name in an archive, for `inzip:`.
@@ -35,7 +36,8 @@ class ArchiveFacts(private val vfs: Vfs) : FactExtractor {
         // A real path or nothing. An archive nested inside another has none, and spooling a
         // gigabyte into the cache during a background crawl is not a trade worth making.
         val os = vfs.osPath(node.path) ?: return@withContext emptyMap()
-        val listing = ArchiveMembers.of(os, MAX_ENTRIES) ?: return@withContext emptyMap()
+        val listing = ArchiveMembers.of(os, MAX_ENTRIES)
+            ?: throw IOException("Could not read archive member index")
         buildMap {
             put("entry", listing.names)
             if (listing.truncated) put("tag", listOf("truncated"))

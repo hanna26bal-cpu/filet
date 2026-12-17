@@ -60,19 +60,18 @@ class ApkFacts(private val vfs: Vfs, private val tools: ApkTools) : FactExtracto
         val os = vfs.osPath(node.path) ?: return@withContext emptyMap()
         val out = LinkedHashMap<String, List<String>>()
 
-        runCatching { tools.inspect(node.path) }.getOrNull()?.let { info ->
-            if (info.packageName.isNotEmpty()) out["pkg"] = listOf(info.packageName)
-            if (info.label.isNotEmpty()) out["label"] = listOf(info.label)
-            if (info.permissions.isNotEmpty()) {
-                // Stored short (`CAMERA`) as well as fully qualified, because both are how
-                // people search for one.
-                out["perm"] = (info.permissions + info.permissions.map { it.substringAfterLast('.') })
-                    .distinct()
-                    .take(MAX_PERMISSIONS)
-            }
+        val info = tools.inspect(node.path)
+        if (info.packageName.isNotEmpty()) out["pkg"] = listOf(info.packageName)
+        if (info.label.isNotEmpty()) out["label"] = listOf(info.label)
+        if (info.permissions.isNotEmpty()) {
+            // Stored short ("CAMERA") as well as fully qualified, because both are how
+            // people search for one.
+            out["perm"] = (info.permissions + info.permissions.map { it.substringAfterLast('.') })
+                .distinct()
+                .take(MAX_PERMISSIONS)
         }
 
-        runCatching { out["class"] = classPrefixes(File(os)) }
+        out["class"] = classPrefixes(File(os))
 
         out.filterValues { it.isNotEmpty() }
     }

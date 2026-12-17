@@ -69,7 +69,7 @@ not modified by this fork. The original GPL-3.0 license and copyright notices ar
 
 | Area | Change in this fork | Regression coverage |
 |---|---|---|
-| SQLite database migration | Copy the main database and existing WAL/SHM sidecars, validate the destination with SQLite `quick_check`, and only then remove the old copy. A failed migration retains the source. | Android instrumentation test added; requires on-device execution. |
+| SQLite database migration | Copy the main database and existing WAL/SHM sidecars, validate the destination with SQLite `quick_check` and the index schema, and only then remove the old copy. Incomplete targets are quarantined; if copying fails, the current session keeps using the original source. | Android instrumentation test added; requires on-device execution. |
 | SQLite configuration | Verify essential PRAGMA settings. WAL can fall back to DELETE journal mode, synchronous mode falls back to FULL, and foreign-key enforcement is required. Optional tuning is logged if unavailable. | Android instrumentation test added; requires on-device execution. |
 | Extracted file facts | Replace all fact kinds owned by an extractor atomically, including successful empty results. Failed extraction preserves old facts and marks the file and parent for retry. Cancellation is propagated. | Android instrumentation tests added; requires on-device execution. |
 | APK DEX metadata | Bound each DEX entry to 32 MiB and total DEX input to 64 MiB; oversized or malformed entries are skipped without unbounded reads. | JVM boundary tests added. |
