@@ -82,6 +82,7 @@ class RemoteStaging(
         }
         val stableKey = size >= 0L && mtime >= 0L
         val baseKey = keyFor(path, size, mtime)
+        folder.mkdirs()
         val target = File(folder, if (stableKey) baseKey else "$baseKey.${System.nanoTime()}")
         // Only stable size/time metadata can safely reuse a previous staged copy.
         if (stableKey && target.isFile && target.length() == size) {
