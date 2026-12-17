@@ -454,8 +454,7 @@ class WebDavServer(
         locks.clear()
     }
 
-    private fun mint(): String =
-        (1..4).map { ALPHABET[random.nextInt(ALPHABET.length)] }.joinToString("")
+    private fun mint(): String = AccessCode.generate(AccessCode.DEFAULT_GENERATED_LENGTH, random)
 
     /**
      * Announce a share, so another phone can add it without anybody reading out an address.
@@ -1392,7 +1391,7 @@ class WebDavServer(
         const val DEFAULT_PORT = 8321
 
         /** No vowels, and nothing that looks like anything else in Explorer's address bar. */
-        private const val ALPHABET = "23456789bcdfghjkmnpqrstvwxz"
+
 
         /** How long a free-space reading is reused. Explorer asks per folder. */
         private const val QUOTA_CACHE_MS = 5_000L

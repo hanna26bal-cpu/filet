@@ -18,6 +18,8 @@ package dev.niccc2007.filet.webdav
 object AccessCode {
     const val MIN = 1
     const val MAX = 64
+    /** Default random WebDAV code: 16 readable characters, about 75 bits of entropy. */
+    const val DEFAULT_GENERATED_LENGTH = 16
 
     /** What a generated code is drawn from. */
     const val READABLE = "23456789bcdfghjkmnpqrstvwxz"

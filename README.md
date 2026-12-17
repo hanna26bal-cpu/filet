@@ -80,6 +80,7 @@ not modified by this fork. The original GPL-3.0 license and copyright notices ar
 | RAR JNI listing | Keep entry text in native memory and create/release each JNI local reference while filling the Java array, avoiding local-reference-table exhaustion on large RARs. Repeated libarchive retries are bounded. | Native build and large-RAR fixture test pending. |
 | Paired-peer HTTP authentication | Do not trust the publicly announced mDNS name as a credential; require a request-bound HMAC, short timestamp window, and one-use nonce. | Android LAN-server regression test added; requires on-device execution. |
 | Fast-share keys | Keep the full 192-bit random key instead of truncating it to 48 bits. | Code change; key-length regression test pending. |
+| WebDAV default access code | Increase automatically generated codes from 4 characters (~19 bits) to 16 readable characters (~75 bits); user-pinned codes remain unchanged. | Access-code unit test added. |
 
 These are fork-maintenance changes, not claims about the upstream author's current code. The original
 feature descriptions and creator credits below remain those of the upstream project.
