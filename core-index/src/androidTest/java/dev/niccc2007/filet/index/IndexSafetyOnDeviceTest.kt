@@ -26,7 +26,7 @@ class IndexSafetyOnDeviceTest {
         val legacy = ctx.getDatabasePath(IndexDb.NAME)
         legacy.parentFile?.mkdirs()
         listOf("", "-wal", "-shm").forEach { File(legacy.absolutePath + it).delete() }
-        val targetDir = File(ctx.cacheDir, "migration-\${System.nanoTime()}")
+        val targetDir = File(ctx.cacheDir, "migration-" + System.nanoTime())
 
         val original = IndexDb.open(ctx)
         original.db.execSQL(
@@ -44,15 +44,18 @@ class IndexSafetyOnDeviceTest {
             assertEquals("preserved", value)
             assertFalse("old database is retired only after validation", legacy.exists())
             val foreignKeys = migrated.db.rawQuery("PRAGMA foreign_keys", null).use {
-                assertTrue(it.moveToFirst()); it.getInt(0)
+                assertTrue(it.moveToFirst())
+                it.getInt(0)
             }
             assertEquals(1, foreignKeys)
             val synchronous = migrated.db.rawQuery("PRAGMA synchronous", null).use {
-                assertTrue(it.moveToFirst()); it.getInt(0)
+                assertTrue(it.moveToFirst())
+                it.getInt(0)
             }
             assertEquals(1, synchronous)
             val journal = migrated.db.rawQuery("PRAGMA journal_mode", null).use {
-                assertTrue(it.moveToFirst()); it.getString(0).lowercase()
+                assertTrue(it.moveToFirst())
+                it.getString(0).lowercase()
             }
             assertTrue(journal == "wal" || journal == "delete")
         } finally {
@@ -64,8 +67,8 @@ class IndexSafetyOnDeviceTest {
 
     @Test fun successfulEmptyExtractionRemovesOldFacts() = runBlocking {
         val ctx = context
-        val root = File(ctx.cacheDir, "facts-empty-\${System.nanoTime()}").apply { mkdirs() }
-        val dbDir = File(ctx.cacheDir, "facts-db-\${System.nanoTime()}")
+        val root = File(ctx.cacheDir, "facts-empty-" + System.nanoTime()).apply { mkdirs() }
+        val dbDir = File(ctx.cacheDir, "facts-db-" + System.nanoTime())
         val file = File(root, "sample.apk").apply { writeText("first") }
         val extractor = MutableExtractor().apply {
             answer = mapOf("pkg" to listOf("dev.old.app"), "label" to listOf("Old"))
@@ -95,8 +98,8 @@ class IndexSafetyOnDeviceTest {
 
     @Test fun failedExtractionIsRetriedOnNextCrawl() = runBlocking {
         val ctx = context
-        val root = File(ctx.cacheDir, "facts-retry-\${System.nanoTime()}").apply { mkdirs() }
-        val dbDir = File(ctx.cacheDir, "facts-retry-db-\${System.nanoTime()}")
+        val root = File(ctx.cacheDir, "facts-retry-" + System.nanoTime()).apply { mkdirs() }
+        val dbDir = File(ctx.cacheDir, "facts-retry-db-" + System.nanoTime())
         val file = File(root, "sample.apk").apply { writeText("apk") }
         val extractor = MutableExtractor().apply {
             failuresRemaining = 1
