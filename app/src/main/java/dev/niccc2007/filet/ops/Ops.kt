@@ -645,18 +645,51 @@ class FileOperations(
      * folder survives the round trip - the one thing a flattened listing usually loses.
      */
     private suspend fun collect(node: VNode, entryPath: String, into: MutableList<ArchiveSource>, counted: ReadCount) {
-        currentCoroutineContext().ensureActive()
-        if (node.isDir) {
-            into += ArchiveSource(entryPath, isDir = true, size = -1L, mtime = node.mtime)
-            for (child in vfs.list(node.path)) collect(child, "$entryPath/${child.name}", into, counted)
-            return
-        }
-        val path = node.path
-        // Opened when the writer reaches it, which is already inside the dispatch above - but
-        // named here too, because a lambda's thread is decided by whoever calls it and that is
-        // not visible from where it is written.
-        into += ArchiveSource(entryPath, isDir = false, size = node.size, mtime = node.mtime) {
-            withContext(Dispatchers.IO) { counted.wrap(vfs.openRead(path)) }
+        data class Frame(
+            val node: VNode,
+            val entryPath: String,
+            var ancestors: Set<Pair<Long, Long>>,
+            var children: List<VNode>? = null,
+            var next: Int = 0,
+        )
+
+        val stack = java.util.ArrayDeque<Frame>()
+        stack.addLast(Frame(node, entryPath, emptySet()))
+        while (stack.isNotEmpty()) {
+            currentCoroutineContext().ensureActive()
+            val frame = stack.peekLast()
+            val current = frame.node
+            if (frame.children == null) {
+                if (!current.isDir) {
+                    val path = current.path
+                    into += ArchiveSource(frame.entryPath, isDir = false, size = current.size, mtime = current.mtime) {
+                        withContext(Dispatchers.IO) { counted.wrap(vfs.openRead(path)) }
+                    }
+                    stack.removeLast()
+                    continue
+                }
+
+                // Keep the directory entry, even when it is a symlink back to an ancestor;
+                // only its recursive contents are skipped.
+                into += ArchiveSource(frame.entryPath, isDir = true, size = -1L, mtime = current.mtime)
+                val identity = if (
+                    current.path.scheme == "local" && current.device != 0L && current.inode > 0L
+                ) current.device to current.inode else null
+                if (identity != null && identity in frame.ancestors) {
+                    frame.children = emptyList()
+                    continue
+                }
+                if (identity != null) frame.ancestors = frame.ancestors + identity
+                frame.children = vfs.list(current.path)
+            }
+
+            val children = frame.children.orEmpty()
+            if (frame.next >= children.size) {
+                stack.removeLast()
+            } else {
+                val child = children[frame.next++]
+                stack.addLast(Frame(child, "${frame.entryPath}/${child.name}", frame.ancestors))
+            }
         }
     }
 

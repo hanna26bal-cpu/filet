@@ -85,6 +85,7 @@ not modified by this fork. The original GPL-3.0 license and copyright notices ar
 | Locker backup import | Bound manifest/key/index/meta reads, cap file count and total bytes, verify the manifest byte total, reject duplicate entries, and check available storage before writing. | Backup-import regression tests added. |
 | Locker key-file KDF limits | Reject password slots above 2,000,000 PBKDF2 rounds so a crafted key/backup file cannot request an extreme CPU workload. The app's normal 210,000-round slots remain unaffected. | Key-file boundary tests added. |
 | Symlink-cycle protection | Track local device+inode ancestry in the index crawler and live search walker; keep the symlink entry visible without traversing back into an ancestor. Cancellation from VFS roots/stat/list now propagates instead of being treated as an unreadable folder. | Android symlink-cycle regression test added; requires device execution. |
+| Archive compression traversal | Replace recursive folder collection with an iterative depth-first walk; preserve empty folders and stop following a local directory symlink when its device+inode is already in the ancestor chain. | Code review change; dedicated compression symlink test still pending. |
 
 These are fork-maintenance changes, not claims about the upstream author's current code. The original
 feature descriptions and creator credits below remain those of the upstream project.
