@@ -342,6 +342,20 @@ Two flavours:
 Debug builds get a `.debug` application ID so they sit beside a release one. `minSdk 26`,
 `targetSdk 37`, Kotlin 2.2, Compose Material3.
 
+### GitHub Actions APK builds (this fork)
+
+On pushes to `main), pull requests, or a manual workflow run, the fork's
+[`checks` workflow](.github/workflows/checks.yml) prepares the Android SDK,
+runs the source checkers and JVM tests, and assembles both debug flavours.
+When both APKs build successfully, it verifies that the files exist, writes
+their SHA-256 checksums, and uploads them as the
+`filet-debug-apks-<commit>` workflow artifact (14-day retention).
+
+To download them, open this fork's **Actions** tab, select the successful
+`checks` run, then download **Artifacts**. These are unsigned debug builds
+for testing, not signed release APKs. The original upstream repository and
+its release process are unchanged.
+
 ### Running the checks
 
 ```bash
