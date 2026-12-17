@@ -63,12 +63,18 @@ class NearbyServerTest {
         if (::tmp.isInitialized) tmp.deleteRecursively()
     }
 
-    private fun open(path: String, cookie: String? = null, range: String? = null): HttpURLConnection {
+    private fun open(
+        path: String,
+        cookie: String? = null,
+        range: String? = null,
+        extraHeaders: Map<String, String> = emptyMap(),
+    ): HttpURLConnection {
         val http = URL("http://127.0.0.1:$port$path").openConnection() as HttpURLConnection
         http.connectTimeout = 5_000
         http.readTimeout = 10_000
         cookie?.let { http.setRequestProperty("Cookie", it) }
         range?.let { http.setRequestProperty("Range", it) }
+        extraHeaders.forEach { (name, value) -> http.setRequestProperty(name, value) }
         return http
     }
 
@@ -92,6 +98,38 @@ class NearbyServerTest {
         val body = http.inputStream.use { it.readBytes().toString(Charsets.UTF_8) }
         http.disconnect()
         return JSONObject(body)
+    }
+
+    @Test fun a_paired_service_name_alone_cannot_bypass_the_pin() {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val peer = "Filet-Test device"
+        val token = PairedPeers.newToken()
+        PairedPeers.remember(context, peer, "Test device", token)
+        try {
+            val spoofed = open("/api/list", extraHeaders = mapOf("X-Filet-Peer" to peer))
+            assertEquals(401, spoofed.responseCode)
+            spoofed.disconnect()
+
+            val target = "/api/list"
+            val timestamp = System.currentTimeMillis()
+            val nonce = "0123456789abcdef0123456789abcdef"
+            val proof = PeerRequestAuth.proof(token, "GET", target, timestamp, nonce)
+            val signedHeaders = mapOf(
+                "X-Filet-Peer" to peer,
+                "X-Filet-Time" to timestamp.toString(),
+                "X-Filet-Nonce" to nonce,
+                "X-Filet-Proof" to proof,
+            )
+            val signed = open(target, extraHeaders = signedHeaders)
+            assertEquals(200, signed.responseCode)
+            signed.disconnect()
+
+            val replay = open(target, extraHeaders = signedHeaders)
+            assertEquals(401, replay.responseCode)
+            replay.disconnect()
+        } finally {
+            PairedPeers.forget(context, peer)
+        }
     }
 
     // ── nothing is reachable before the PIN ──

@@ -78,6 +78,7 @@ not modified by this fork. The original GPL-3.0 license and copyright notices ar
 | Background index retries | Let cancellation propagate and return WorkManager retry results when storage-root discovery or a scheduled crawl fails, rather than marking failed work as successful. MediaStore seed failures no longer advance the saved generation. | Code paths hardened; device/worker tests pending. |
 | MediaStore seed query | Treat a missing cursor or failed fallback query as an error, not an empty result; do not mark a failed seed as a completed baseline. | Code path hardened; ContentResolver failure test pending. |
 | RAR JNI listing | Keep entry text in native memory and create/release each JNI local reference while filling the Java array, avoiding local-reference-table exhaustion on large RARs. Repeated libarchive retries are bounded. | Native build and large-RAR fixture test pending. |
+| Paired-peer HTTP authentication | Do not trust the publicly announced mDNS name as a credential; require a request-bound HMAC, short timestamp window, and one-use nonce. | Android LAN-server regression test added; requires on-device execution. |
 
 These are fork-maintenance changes, not claims about the upstream author's current code. The original
 feature descriptions and creator credits below remain those of the upstream project.

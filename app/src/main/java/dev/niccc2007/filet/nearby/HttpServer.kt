@@ -132,6 +132,8 @@ class NearbyHttpServer(
     @Volatile private var running = false
 
     private val sessions = ConcurrentHashMap<String, Long>()
+    /** Recently used peer nonces, preventing replay of a signed request. */
+    private val peerNonces = ConcurrentHashMap<String, Long>()
     private val attempts = ConcurrentHashMap<String, AtomicInteger>()
     private val clients = ConcurrentHashMap<String, NearbyClient>()
     private val lastActivity = AtomicLong(System.currentTimeMillis())
@@ -389,23 +391,23 @@ class NearbyHttpServer(
             // The cookie-authorised API stays, because paired peers and the existing tests
             // speak it. A browser now takes the grant route instead.
             path == "/api/list" -> {
-                if (!authorised(headers, address)) { unauthorised(out); return }
+                if (!authorised(headers, address, method, target)) { unauthorised(out); return }
                 // Inside a shared folder when `d` names one, as the browser's own route does: a
                 // paired phone opens folders too, and answers "at" so it can tell it was heard.
                 json(out, listJson(dirTokenOf(query)))
             }
             path.startsWith("/f/") -> {
-                if (!authorised(headers, address)) { unauthorised(out); return }
+                if (!authorised(headers, address, method, target)) { unauthorised(out); return }
                 marking(address, ClientActivity.DOWNLOADING) {
                     serveFile(out, path.removePrefix("/f/"), headers, address)
                 }
             }
             path == "/z" -> {
-                if (!authorised(headers, address)) { unauthorised(out); return }
+                if (!authorised(headers, address, method, target)) { unauthorised(out); return }
                 marking(address, ClientActivity.DOWNLOADING) { serveZip(out, tokensOf(query), headers, address, lockOk(query)) }
             }
             path.startsWith("/u/") && method == "POST" -> {
-                if (!authorised(headers, address)) { unauthorised(out); return }
+                if (!authorised(headers, address, method, target)) { unauthorised(out); return }
                 marking(address, ClientActivity.UPLOADING) {
                     receiveUpload(input, out, path.removePrefix("/u/"), headers)
                 }
@@ -426,18 +428,46 @@ class NearbyHttpServer(
     }
 
     /**
-     * A session cookie, or a paired peer's token.
+     * A session cookie, or a paired peer's request-bound HMAC proof.
      *
-     * Both are checked here so there is exactly one place that answers "may this request see
-     * anything at all".
+     * A public mDNS service name is an identifier, not a secret. Never grant access from
+     * X-Filet-Peer alone: anyone on the LAN can observe and spoof that name.
      */
-    private fun authorised(headers: Map<String, String>, address: String): Boolean {
+    private fun authorised(
+        headers: Map<String, String>,
+        address: String,
+        method: String,
+        target: String,
+    ): Boolean {
         if (!pinRequired) return true
-        headers["x-filet-peer"]?.let { peer -> if (PairedPeers.isTrusted(context, peer)) return true }
-        val cookie = headers["cookie"] ?: return false
-        val session = cookie.split(';').map { it.trim() }
-            .firstOrNull { it.startsWith("$COOKIE=") }?.removePrefix("$COOKIE=") ?: return false
-        return sessions.containsKey("$address|$session")
+        val cookie = headers["cookie"]
+        if (cookie != null) {
+            val session = cookie.split(';').map { it.trim() }
+                .firstOrNull { it.startsWith("$COOKIE=") }?.removePrefix("$COOKIE=")
+            if (session != null && sessions.containsKey("$address|$session")) return true
+        }
+
+        val peer = headers["x-filet-peer"] ?: return false
+        val token = PairedPeers.tokenFor(context, peer)?.takeIf { it.isNotBlank() } ?: return false
+        val timestamp = headers["x-filet-time"]?.toLongOrNull() ?: return false
+        val nonce = headers["x-filet-nonce"] ?: return false
+        val supplied = headers["x-filet-proof"] ?: return false
+        val now = System.currentTimeMillis()
+        if (timestamp < now - PEER_PROOF_WINDOW_MS || timestamp > now + PEER_PROOF_WINDOW_MS) return false
+        if (!PEER_NONCE.matches(nonce)) return false
+
+        val expected = PeerRequestAuth.proof(token, method, target, timestamp, nonce)
+        if (!java.security.MessageDigest.isEqual(
+                expected.toByteArray(Charsets.US_ASCII),
+                supplied.toByteArray(Charsets.US_ASCII),
+            )
+        ) return false
+
+        if (peerNonces.size >= MAX_PEER_NONCES) {
+            peerNonces.entries.removeIf { now - it.value > PEER_PROOF_WINDOW_MS * 2 }
+        }
+        if (peerNonces.size >= MAX_PEER_NONCES) return false
+        return peerNonces.putIfAbsent("$peer:$nonce", now) == null
     }
 
     private fun unlock(input: InputStream, out: OutputStream, headers: Map<String, String>, address: String) {
@@ -1081,6 +1111,9 @@ class NearbyHttpServer(
         private const val MAX_HANDLERS = 48
         private const val COOKIE = "filet_session"
         private const val MAX_ATTEMPTS = 5
+        private const val PEER_PROOF_WINDOW_MS = 30_000L
+        private const val MAX_PEER_NONCES = 2_048
+        private val PEER_NONCE = Regex("[0-9a-fA-F]{32}")
 
         /**
          * The device's LAN address.
