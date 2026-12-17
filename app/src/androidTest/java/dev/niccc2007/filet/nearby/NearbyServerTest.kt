@@ -110,7 +110,7 @@ class NearbyServerTest {
                 repeat(65) { append("X-Test-$it: value\r\n") }
                 append("\r\n")
             }
-            socket.getOutputStream().use { it.write(request.toByteArray(Charsets.US_ASCII)); it.flush() }
+            socket.getOutputStream().apply { write(request.toByteArray(Charsets.US_ASCII)); flush() }
             val firstLine = socket.getInputStream().bufferedReader().readLine()
             assertEquals("over-limit requests are closed without reaching handlers", null, firstLine)
         } finally {
