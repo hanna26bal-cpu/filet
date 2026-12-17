@@ -6,6 +6,8 @@ import dev.niccc2007.filet.vfs.Vfs
 import dev.niccc2007.filet.data.FiletStore
 import java.io.File
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
 /**
@@ -42,36 +44,74 @@ class LocalCopy(
      * and fill the phone"; with one it is a refusal the caller can say out loud.
      */
     suspend fun of(node: VNode): File? = withContext(Dispatchers.IO) {
-        // Asked of the provider rather than matched against the scheme string, so a provider
-        // added later is not silently excluded from the fast path.
-        // The provider's own answer, never the path string read as one: a Locker path looks
-        // like a filesystem path and is not, and `/Trips/a.jpg` read as a real file could open
-        // something else entirely.
         vfs.osPath(node.path)?.let { File(it) }?.takeIf { it.isFile }?.let { return@withContext it }
-        runCatching { staging.stage(node.path, node.size, node.mtime) }
-            .getOrNull()
-            ?.let { return@withContext it }
+
+        val staged = try {
+            staging.stage(node.path, node.size, node.mtime)
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        }
+        if (staged != null) return@withContext staged
         if (node.size > MAX_BYTES) return@withContext null
-        runCatching {
+
+        try {
             // A Locker file's copy goes to Filet's private cache, which every lock empties.
-            val folder = FiletStore.dirFor(context, FiletStore.Area.COPIES, node.path)
-            // Keyed on size and time as well as the name, so a file edited elsewhere is not
-            // read back from a stale copy - the same rule `RemoteStaging` uses.
-            val target = File(folder, node.size.toString() + "_" + node.mtime + "_" + safe(node.name))
-            if (target.isFile && target.length() == node.size) return@runCatching target
-            // Written beside and renamed, so a reader never finds half a file: a process
-            // killed mid-copy would otherwise leave something that opens and is truncated.
-            val part = File(folder, target.name + ".part")
-            vfs.openRead(node.path).use { input ->
-                part.outputStream().use { output -> input.copyTo(output) }
+            val folder = FiletStore.dirFor(context, FiletStore.Area.COPIES, node.path).apply { mkdirs() }
+            val stableKey = node.size >= 0L && node.mtime >= 0L
+            val stableTarget = if (stableKey) {
+                File(folder, node.size.toString() + "_" + node.mtime + "_" + safe(node.name))
+            } else null
+            if (stableTarget != null && stableTarget.isFile && stableTarget.length() == node.size) {
+                return@withContext stableTarget
             }
-            if (!part.renameTo(target)) {
-                part.delete()
-                return@runCatching null
+
+            // Each in-flight copy gets its own part file; concurrent opens must not overwrite
+            // one another's temporary output.
+            val part = File.createTempFile("copy-", ".part", folder)
+            var published = false
+            try {
+                var total = 0L
+                vfs.openRead(node.path).use { input ->
+                    part.outputStream().use { output ->
+                        val buffer = ByteArray(64 * 1024)
+                        while (true) {
+                            currentCoroutineContext().ensureActive()
+                            val n = input.read(buffer)
+                            if (n < 0) break
+                            total += n.toLong()
+                            if (total > MAX_BYTES) throw java.io.IOException("File exceeds the local preview copy limit")
+                            output.write(buffer, 0, n)
+                        }
+                    }
+                }
+                if (node.size >= 0L && total != node.size) {
+                    throw java.io.IOException("File size changed while it was being copied")
+                }
+
+                val target = stableTarget ?: File(
+                    folder,
+                    total.toString() + "_" + System.nanoTime() + "_" + safe(node.name),
+                )
+                if (target.isFile && target.length() == total) {
+                    part.delete()
+                    published = true
+                    return@withContext target
+                }
+                if (target.exists() && !target.delete()) throw java.io.IOException("Could not replace the old cache copy")
+                if (!part.renameTo(target)) throw java.io.IOException("Could not finish the local copy")
+                published = true
+                trim(folder)
+                target
+            } finally {
+                if (!published) part.delete()
             }
-            trim(folder)
-            target
-        }.getOrNull()
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        }
     }
 
     /**
@@ -81,7 +121,7 @@ class LocalCopy(
      * read was touched a moment ago and the one from last week is the one to lose.
      */
     private fun trim(folder: File) {
-        val files = folder.listFiles()?.filter { it.isFile }?.toMutableList() ?: return
+        val files = folder.listFiles()?.filter { it.isFile && !it.name.endsWith(".part") }?.toMutableList() ?: return
         var total = files.sumOf { it.length() }
         if (total <= CAP) return
         files.sortBy { it.lastModified() }
