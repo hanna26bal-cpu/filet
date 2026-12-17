@@ -69,13 +69,17 @@ object LockerKeyFile {
     }
 
     fun encode(slots: List<Slot>): ByteArray {
-        require(slots.isNotEmpty()) { "a Locker key with no way in" }
+        require(slots.size in 1..MAX_SLOTS) { "Locker key slot count" }
         val out = ByteArrayOutputStream()
         DataOutputStream(out).use { o ->
             o.writeInt(MAGIC)
             o.writeInt(2)
             o.writeInt(slots.size)
             for (s in slots) {
+                require(if (s.kind == Kind.PASSWORD) s.rounds in 1..MAX_ROUNDS else s.rounds == 0) {
+                    "Locker key rounds"
+                }
+                require(s.salt.size in 1..1024 && s.sealed.size in 1..4096) { "Locker key field" }
                 o.writeByte(s.kind.code)
                 o.writeByte((if (s.tied) 1 else 0) or (if (s.legacy) 2 else 0))
                 o.writeInt(s.rounds)
@@ -99,12 +103,15 @@ object LockerKeyFile {
                 listOf(Slot(Kind.PASSWORD, tied = false, rounds = rounds, salt = salt, sealed = sealed, legacy = true))
             }
             2 -> {
-                val n = i.readInt().also { require(it in 1..16) { "Locker key slots" } }
+                val n = i.readInt().also { require(it in 1..MAX_SLOTS) { "Locker key slots" } }
                 List(n) {
                     val kind = Kind.of(i.readUnsignedByte())
                     val flags = i.readUnsignedByte()
                     require(flags and 3.inv() == 0) { "Locker key slot flags" }
-                    val rounds = i.readInt().also { require(it in 0..MAX_ROUNDS) { "Locker key rounds" } }
+                    val rounds = i.readInt()
+                    require(if (kind == Kind.PASSWORD) rounds in 1..MAX_ROUNDS else rounds == 0) {
+                        "Locker key rounds"
+                    }
                     Slot(kind, flags and 1 != 0, rounds, bytes(i, 1024), bytes(i, 4096), legacy = flags and 2 != 0)
                 }
             }
@@ -116,6 +123,7 @@ object LockerKeyFile {
 
     /** Upper bound for imported password slots; prevents hostile backups forcing extreme KDF work. */
     internal const val MAX_ROUNDS = 2_000_000
+    internal const val MAX_SLOTS = 16
 
     /** "FLKK". */
     const val MAGIC = 0x464c4b4b

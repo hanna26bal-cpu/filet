@@ -79,10 +79,30 @@ class LockerKeyFileTest {
             key = key,
             wrap = wrap,
         )
-        assertTrue(runCatching { LockerKeyFile.decode(LockerKeyFile.encode(listOf(s))) }.isFailure)
+        val raw = ByteArrayOutputStream()
+        DataOutputStream(raw).use { o ->
+            o.writeInt(LockerKeyFile.MAGIC)
+            o.writeInt(2)
+            o.writeInt(1)
+            o.writeByte(LockerKeyFile.Kind.PASSWORD.code)
+            o.writeByte(0)
+            o.writeInt(s.rounds)
+            o.writeInt(s.salt.size)
+            o.write(s.salt)
+            o.writeInt(s.sealed.size)
+            o.write(s.sealed)
+        }
+        assertTrue(runCatching { LockerKeyFile.decode(raw.toByteArray()) }.isFailure)
     }
 
+    @Test fun `password slots cannot be encoded with zero rounds`() {
+        val key = LockerCrypto.newKey()
+        val wrap = LockerCrypto.newKey()
+        val s = slot(LockerKeyFile.Kind.PASSWORD, tied = false, rounds = 0, key = key, wrap = wrap)
+        assertTrue(runCatching { LockerKeyFile.encode(listOf(s)) }.isFailure)
+    }
 
+    @Test fun `anything that is not a key file says so`() {
         assertTrue(runCatching { LockerKeyFile.decode(ByteArray(8)) }.isFailure)
         assertTrue(runCatching { LockerKeyFile.decode(byteArrayOf(0x46, 0x4c, 0x4b, 0x4b, 0, 0, 0, 9)) }.isFailure)
     }
