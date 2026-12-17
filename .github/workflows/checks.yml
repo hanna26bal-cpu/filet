@@ -42,9 +42,18 @@ jobs:
         uses: android-actions/setup-android@v4
 
       - name: Install Android platform and native build tools
+        shell: bash
         run: |
-          sdkmanager --install "platforms;android-37" "cmake;3.22.1"
+          set -euo pipefail
+          sdkmanager --install "platforms;android-37.0" "cmake;3.22.1"
           yes | sdkmanager --licenses
+          # Android SDK publishes API 37 as android-37.0, while AGP 9.2.1
+          # resolves compileSdk 37 using the legacy android-37 directory name.
+          # Provide that expected name without copying or altering platform files.
+          if [[ -d "$ANDROID_HOME/platforms/android-37.0" && ! -e "$ANDROID_HOME/platforms/android-37" ]]; then
+            ln -s android-37.0 "$ANDROID_HOME/platforms/android-37"
+          fi
+          test -d "$ANDROID_HOME/platforms/android-37"
 
       - uses: gradle/actions/setup-gradle@v4
 
