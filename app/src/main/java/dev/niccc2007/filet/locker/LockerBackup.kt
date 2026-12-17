@@ -213,8 +213,14 @@ object LockerBackup {
         var count = 0
         var totalBytes = 0L
         val names = HashSet<String>()
+        val specialNames = setOf(MANIFEST, KEY, INDEX, META)
+        val seenSpecial = HashSet<String>()
         for (e in zip.entries()) {
-            if (e.isDirectory || e.name == MANIFEST || e.name == KEY || e.name == INDEX || e.name == META) continue
+            if (e.isDirectory) continue
+            if (e.name in specialNames) {
+                if (!seenSpecial.add(e.name)) return null
+                continue
+            }
             val name = safeName(e.name) ?: return null
             if (!names.add(name) || e.size < 0L) return null
             if (e.size > m.bytes - totalBytes) return null
