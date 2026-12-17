@@ -17,6 +17,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.cancellation.CancellationException
 
 /**
  * The index, on bundled SQLite.
@@ -1100,10 +1101,23 @@ class SqliteIndex(
                                     complete = false
                                     break
                                 }
+                                var extractionFailed = false
                                 for (extractor in extractorsByExt[child.extension].orEmpty()) {
-                                    val facts = runCatching { extractor.facts(child) }.getOrNull() ?: continue
-                                    for ((kind, values) in facts) writeInner(id, kind, values)
-                                    factsWritten++
+                                    try {
+                                        val facts = extractor.facts(child)
+                                        replaceInnerFacts(id, extractor.factKinds + facts.keys, facts)
+                                        factsWritten++
+                                    } catch (cancelled: CancellationException) {
+                                        throw cancelled
+                                    } catch (failure: Exception) {
+                                        extractionFailed = true
+                                        android.util.Log.w("FiletIndex", "Fact extraction failed; queued for retry.", failure)
+                                    }
+                                }
+                                if (extractionFailed) {
+                                    // Failure is not an empty answer. Keep old facts and retry next pass.
+                                    db.execSQL("UPDATE node SET mtime = -1 WHERE id = ?", arrayOf<Any>(id))
+                                    db.execSQL("UPDATE node SET dir_mtime = 0 WHERE id = ?", arrayOf<Any>(parentId))
                                 }
                             }
                             inFlight = null
@@ -1381,13 +1395,19 @@ class SqliteIndex(
         return db.rawQuery(sql, args).use { c -> if (c.moveToFirst()) c.getLong(0) to c.getLong(1) else null }
     }
 
-    /** The write half of [putInner], without the path lookup - the crawl already has the id. */
-    private fun writeInner(id: Long, kind: String, values: List<String>) {
+    /** Replace all fact kinds owned by one extractor in a single transaction. */
+    private fun replaceInnerFacts(id: Long, kinds: Set<String>, facts: Map<String, List<String>>) {
+        if (kinds.isEmpty()) return
         db.beginTransaction()
         try {
-            db.execSQL("DELETE FROM inner_fact WHERE node_id = ? AND kind = ?", arrayOf<Any>(id, kind))
-            for (v in values) {
-                db.execSQL("INSERT INTO inner_fact(node_id, kind, value) VALUES(?,?,?)", arrayOf<Any>(id, kind, v))
+            for (kind in kinds) {
+                db.execSQL("DELETE FROM inner_fact WHERE node_id = ? AND kind = ?", arrayOf<Any>(id, kind))
+                for (value in facts[kind].orEmpty()) {
+                    db.execSQL(
+                        "INSERT INTO inner_fact(node_id, kind, value) VALUES(?,?,?)",
+                        arrayOf<Any>(id, kind, value),
+                    )
+                }
             }
             db.setTransactionSuccessful()
         } finally {
@@ -1514,8 +1534,24 @@ class SqliteIndex(
                         val full = fullHash(path) ?: continue
                         byFull.getOrPut(full) { ArrayList() } += path
                     }
-                    for ((_, identical) in byFull) {
-                        if (identical.size >= 2) groups += identical
+                    for ((_, hashMatches) in byFull) {
+                        if (hashMatches.size < 2) continue
+                        // A 64-bit hash is only a filter; confirm bytes before claiming equality.
+                        val verified = ArrayList<MutableList<VPath>>()
+                        for (path in hashMatches) {
+                            var match: MutableList<VPath>? = null
+                            for (group in verified) {
+                                if (sameContent(path, group.first())) {
+                                    match = group
+                                    break
+                                }
+                            }
+                            if (match == null) verified += mutableListOf(path) else match += path
+                        }
+                        for (group in verified) {
+                            if (group.size >= 2) groups += group
+                            if (groups.size >= limitGroups) break
+                        }
                         if (groups.size >= limitGroups) break
                     }
                 }
@@ -1551,6 +1587,18 @@ class SqliteIndex(
         h = h xor size
         h
     }.getOrNull()
+
+    /** Byte-for-byte confirmation after the inexpensive duplicate hashes match. */
+    private suspend fun sameContent(a: VPath, b: VPath): Boolean = try {
+        currentCoroutineContext().ensureActive()
+        vfs.openRead(a).use { left ->
+            vfs.openRead(b).use { right -> identicalStreams(left, right) }
+        }
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        false
+    }
 
     private fun fullHash(path: VPath): Long? = runCatching {
         var h = 0xcbf29ce484222325UL.toLong()

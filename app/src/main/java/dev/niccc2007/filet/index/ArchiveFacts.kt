@@ -29,6 +29,7 @@ class ArchiveFacts(private val vfs: Vfs) : FactExtractor {
     /** Every format the table says can be listed. RAR is not one, and says why elsewhere. */
     override val extensions: Set<String> =
         Archives.ALL.filter { it.canList }.flatMapTo(HashSet()) { it.extensions }
+    override val factKinds: Set<String> = setOf("entry", "tag")
 
     override suspend fun facts(node: VNode): Map<String, List<String>> = withContext(Dispatchers.IO) {
         // A real path or nothing. An archive nested inside another has none, and spooling a

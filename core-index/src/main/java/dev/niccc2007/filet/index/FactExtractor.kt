@@ -25,6 +25,9 @@ interface FactExtractor {
      */
     val extensions: Set<String>
 
+    /** Every fact kind owned by this extractor, including kinds absent from a successful result. */
+    val factKinds: Set<String> get() = emptySet()
+
     /**
      * @return kind -> values, where kind is one of the `inner_fact` kinds the query grammar
      *   knows: `pkg`, `label`, `perm`, `class`, `entry`, `member`, `tag`. An empty map is a

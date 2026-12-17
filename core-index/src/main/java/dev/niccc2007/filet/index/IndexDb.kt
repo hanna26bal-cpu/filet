@@ -44,39 +44,10 @@ class IndexDb private constructor(val db: SQLiteDatabase, val hasFts: Boolean) {
             val file = if (inDir == null) legacy else File(inDir, NAME)
             file.parentFile?.mkdirs()
 
-            // MOVED, not deleted.
-            //
-            // The first cut deleted the old copy rather than carrying it across, on the
-            // grounds that the index is derived and a re-crawl costs one pass. That reasoning
-            // was about the only thing then in this file, and it does not survive the file
-            // gaining anything that is NOT derived. Rebuilding search rows is a few minutes;
-            // destroying a record nothing else holds is permanent, and a database is not the
-            // place to make that distinction at delete time.
-            //
-            // The race that excused the deletion was self-inflicted. The move only has to
-            // beat the first reader, and this runs on the opening thread before any reader
-            // exists - which is exactly the property the old comment relied on to justify
-            // deleting. The same moment that made deletion safe makes the move safe.
-            //
-            // All three files or none: a database carried across without its write-ahead log
-            // is a database missing its most recent commits.
-            if (inDir != null && legacy.absolutePath != file.absolutePath && legacy.isFile) {
-                val moved = listOf("", "-wal", "-shm").all { suffix ->
-                    val from = File(legacy.absolutePath + suffix)
-                    if (!from.isFile) return@all true
-                    val to = File(file.absolutePath + suffix)
-                    runCatching { from.renameTo(to) }.getOrDefault(false) ||
-                        runCatching { from.copyTo(to, overwrite = true); from.delete() }
-                            .getOrDefault(false)
-                }
-                // A move that only half happened leaves the destination inconsistent, and the
-                // opener below would then quarantine it and start clean - which is the right
-                // outcome, but only because nothing was thrown away to get there.
-                if (!moved) {
-                    for (suffix in listOf("", "-wal", "-shm")) {
-                        runCatching { File(file.absolutePath + suffix).delete() }
-                    }
-                }
+            // Copy first, validate the destination, and only then retire the source.
+            // A failed sidecar copy must never strand the only known-good database.
+            if (inDir != null && legacy.absolutePath != file.absolutePath) {
+                migrateLegacy(legacy, file)
             }
 
             val db = openOrRebuild(file)
@@ -84,17 +55,78 @@ class IndexDb private constructor(val db: SQLiteDatabase, val hasFts: Boolean) {
             // and mmap_size among them - RETURN a row with the value they settled on, and
             // execSQL refuses any statement that produces data. Using execSQL here is what
             // makes the whole index fail to open, on every device.
-            pragma(db, "PRAGMA journal_mode = WAL")
-            pragma(db, "PRAGMA synchronous = NORMAL")
-            pragma(db, "PRAGMA temp_store = MEMORY")
-            // 256 MB of mmap: the index is read far more than it is written, and this is
-            // what turns a candidate query into a memory read instead of a syscall.
-            pragma(db, "PRAGMA mmap_size = 268435456")
-            pragma(db, "PRAGMA foreign_keys = ON")
+            configurePragmas(db)
 
             val fts = probeFts(db)
             createSchema(db, fts)
             return IndexDb(db, fts)
+        }
+
+        /**
+         * Carry a legacy database without deleting the only known-good copy first.
+         * Copy every existing sidecar, validate the destination, then retire the source.
+         */
+        private fun migrateLegacy(legacy: File, destination: File) {
+            if (!legacy.isFile || destination.exists()) return
+            destination.parentFile?.mkdirs()
+            val suffixes = listOf("", "-wal", "-shm")
+            try {
+                for (suffix in suffixes) {
+                    val source = File(legacy.absolutePath + suffix)
+                    if (!source.isFile) continue
+                    val target = File(destination.absolutePath + suffix)
+                    source.copyTo(target, overwrite = false)
+                    check(target.length() == source.length()) { "Incomplete database migration copy: $suffix" }
+                }
+                val staged = SQLiteDatabase.openOrCreateDatabase(destination, null)
+                try {
+                    val healthy = staged.rawQuery("PRAGMA quick_check", null).use { cursor ->
+                        cursor.moveToFirst() && cursor.getString(0).equals("ok", ignoreCase = true)
+                    }
+                    check(healthy) { "Migrated database failed SQLite quick_check" }
+                } finally {
+                    staged.close()
+                }
+                // A failed deletion leaves a harmless old copy; it is never worth risking data.
+                for (suffix in suffixes) runCatching { File(legacy.absolutePath + suffix).delete() }
+            } catch (failure: Exception) {
+                for (suffix in suffixes) runCatching { File(destination.absolutePath + suffix).delete() }
+                android.util.Log.w("FiletIndexDb", "Legacy database migration failed; original retained.", failure)
+            }
+        }
+
+        /** Verify essential settings; optional performance tuning may safely degrade. */
+        private fun configurePragmas(db: SQLiteDatabase) {
+            val journal = runCatching { pragmaValue(db, "PRAGMA journal_mode = WAL") }.getOrNull()
+            if (!journal.equals("wal", ignoreCase = true)) {
+                val fallback = pragmaValue(db, "PRAGMA journal_mode = DELETE")
+                check(fallback.equals("delete", ignoreCase = true)) {
+                    "SQLite could not enable WAL or fall back to DELETE journal mode"
+                }
+            }
+
+            val synchronous = runCatching { pragmaValue(db, "PRAGMA synchronous = NORMAL") }.getOrNull()
+            if (synchronous != "1") {
+                val fallback = pragmaValue(db, "PRAGMA synchronous = FULL")
+                check(fallback == "2") { "SQLite synchronous mode could not be verified" }
+            }
+
+            val foreignKeys = pragmaValue(db, "PRAGMA foreign_keys = ON")
+            check(foreignKeys == "1" && pragmaValue(db, "PRAGMA foreign_keys") == "1") {
+                "SQLite foreign-key enforcement could not be enabled"
+            }
+            optionalPragma(db, "PRAGMA temp_store = MEMORY") { it == "2" }
+            optionalPragma(db, "PRAGMA mmap_size = 268435456") { it?.toLongOrNull() != null }
+        }
+
+        private fun pragmaValue(db: SQLiteDatabase, sql: String): String? =
+            db.rawQuery(sql, null).use { cursor ->
+                if (cursor.moveToFirst()) cursor.getString(0) else null
+            }
+
+        private fun optionalPragma(db: SQLiteDatabase, sql: String, accepted: (String?) -> Boolean) {
+            val value = runCatching { pragmaValue(db, sql) }.getOrNull()
+            if (!accepted(value)) android.util.Log.w("FiletIndexDb", "Optional SQLite tuning was not applied: $sql")
         }
 
         /**
@@ -129,11 +161,6 @@ class IndexDb private constructor(val db: SQLiteDatabase, val hasFts: Boolean) {
                 }
                 SQLiteDatabase.openOrCreateDatabase(file, null)
             }
-
-        /** Run a pragma and consume whatever row it produces. */
-        private fun pragma(db: SQLiteDatabase, sql: String) {
-            runCatching { db.rawQuery(sql, null).use { it.moveToFirst() } }
-        }
 
         /**
          * Build a throwaway FTS5 trigram table. The only honest probe is to try it: a
